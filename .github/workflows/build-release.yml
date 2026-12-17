@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y fakeroot
+        run: sudo apt-get update && sudo apt-get install -y fakeroot zstd
       - name: Reassemble and verify source bundle
         run: |
           set -euo pipefail
@@ -38,9 +38,15 @@ jobs:
           set -euo pipefail
           cd "$SOURCE_DIR"
           export SDK="$RUNNER_TEMP/openwrt-sdk"
-          export LD_LIBRARY_PATH="$SDK/staging_dir/host/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          APK_TOOL="$SDK/staging_dir/host/bin/apk" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
+          cat > "$RUNNER_TEMP/apk-sdk-wrapper" <<'EOF'
+          #!/bin/sh
+          : "${SDK:?SDK not set}"
+          LD_LIBRARY_PATH="$SDK/staging_dir/host/lib" exec "$SDK/staging_dir/host/bin/apk" "$@"
+          EOF
+          chmod 755 "$RUNNER_TEMP/apk-sdk-wrapper"
+          ldd "$SDK/staging_dir/host/bin/apk" || true
+          APK_TOOL="$RUNNER_TEMP/apk-sdk-wrapper" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
           sh build-ipk.sh "$GITHUB_WORKSPACE/dist"
           cp TEST-RESULT.txt "$GITHUB_WORKSPACE/dist/"
           cp "$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" "$GITHUB_WORKSPACE/dist/TGEEK-DNS-Engine-2.0.0-r2-source.tar.gz"
