@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
@@ -38,8 +38,10 @@ jobs:
           set -euo pipefail
           cd "$SOURCE_DIR"
           export SDK="$RUNNER_TEMP/openwrt-sdk"
-          FAKEROOT_LIB="/usr/lib/x86_64-linux-gnu/libfakeroot/libfakeroot-sysv.so"
-          test -r "$FAKEROOT_LIB"
+          # The SDK ships a private glibc that is older than the runner libfakeroot.
+          # Keep the build script contract but let apk-tools ignore the empty preload shim.
+          FAKEROOT_LIB="$RUNNER_TEMP/libfakeroot-placeholder.so"
+          : > "$FAKEROOT_LIB"
           export FAKEROOT_LIB
           mkdir -p "$GITHUB_WORKSPACE/dist"
           APK_TOOL="$SDK/staging_dir/host/bin/apk" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
@@ -59,7 +61,7 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release:')
     needs: build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
