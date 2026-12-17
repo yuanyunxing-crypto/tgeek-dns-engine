@@ -24,9 +24,10 @@ jobs:
           echo "deb http://archive.ubuntu.com/ubuntu focal main universe" | sudo tee /etc/apt/sources.list.d/focal-universe.list
           sudo apt-get update
           cd "$RUNNER_TEMP"
-          apt-get download libfakeroot=1.24-1
+          apt-get download libfakeroot=1.24-1 fakeroot=1.24-1
           mkdir -p "$RUNNER_TEMP/fakeroot-focal"
           dpkg-deb -x libfakeroot_1.24-1_amd64.deb "$RUNNER_TEMP/fakeroot-focal"
+          dpkg-deb -x fakeroot_1.24-1_amd64.deb "$RUNNER_TEMP/fakeroot-focal"
           test -r "$RUNNER_TEMP/fakeroot-focal/usr/lib/x86_64-linux-gnu/libfakeroot/libfakeroot-sysv.so"
       - name: Reassemble and verify source bundle
         run: |
@@ -52,6 +53,7 @@ jobs:
           export SDK="$RUNNER_TEMP/openwrt-sdk"
           FAKEROOT_LIB="$RUNNER_TEMP/fakeroot-focal/usr/lib/x86_64-linux-gnu/libfakeroot/libfakeroot-sysv.so"
           export FAKEROOT_LIB
+          export PATH="$RUNNER_TEMP/fakeroot-focal/usr/bin:$PATH"
           mkdir -p "$GITHUB_WORKSPACE/dist"
           APK_TOOL="$SDK/staging_dir/host/bin/apk" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
           sh build-ipk.sh "$GITHUB_WORKSPACE/dist"
