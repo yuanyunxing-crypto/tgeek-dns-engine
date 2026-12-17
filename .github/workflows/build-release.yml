@@ -38,7 +38,60 @@ jobs:
           set -euo pipefail
           cd "$SOURCE_DIR"
           export SDK="$RUNNER_TEMP/openwrt-sdk"
-          FAKEROOT_LIB="$(find /usr/lib -name 'libfakeroot-sysv.so' -print -quit)"
+          FAKEROOT_LIB="/usr/lib/x86_64-linux-gnu/libfakeroot/libfakeroot-sysv.so"
+if [ ! -r "$FAKEROOT_LIB" ]; then
+  FAKEROOT_LIB="$(dpkg -L libfakeroot 2>/dev/null | grep -m1 '/libfakeroot-sysv\.so
+          test -n "$FAKEROOT_LIB" && test -r "$FAKEROOT_LIB"
+          export FAKEROOT_LIB
+          echo "Using fakeroot library: $FAKEROOT_LIB"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          APK_TOOL="$SDK/staging_dir/host/bin/apk" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
+          sh build-ipk.sh "$GITHUB_WORKSPACE/dist"
+          cp TEST-RESULT.txt "$GITHUB_WORKSPACE/dist/"
+          cp "$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" "$GITHUB_WORKSPACE/dist/TGEEK-DNS-Engine-2.0.0-r2-source.tar.gz"
+          cd "$GITHUB_WORKSPACE/dist"
+          sha256sum *.apk *.ipk *.tar.gz TEST-RESULT.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tgeek-dns-engine-2.0.0-r2
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release:')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tgeek-dns-engine-2.0.0-r2
+          path: dist
+      - name: Publish or rebuild preview release after successful build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+          cd ..
+          if gh release view v2.0.0-r2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete v2.0.0-r2 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
+          gh release create v2.0.0-r2 dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title 'TGEEK DNS Engine 2.0.0-r2 Preview' \
+            --notes 'Rebuilt and validated OpenWrt 25.12.6 APKv3 + OpenWrt 24.10 opkg IPK (standard ar container). Includes Python tests, shell syntax checks, SDK SHA256 verification, fakeroot ownership check, IPK ar member and inner tar validation, and artifact SHA256SUMS. Isolation-test preview only: production DNS activation, old patch removal, Nikki routing changes, and router reboot are intentionally excluded. Hardware validation remains pending.'
+ || true)"
+fi
+if [ -z "$FAKEROOT_LIB" ]; then
+  FAKEROOT_LIB="$(find /usr/lib -name 'libfakeroot-sysv.so*' -print -quit)"
+fi
           test -n "$FAKEROOT_LIB" && test -r "$FAKEROOT_LIB"
           export FAKEROOT_LIB
           echo "Using fakeroot library: $FAKEROOT_LIB"
