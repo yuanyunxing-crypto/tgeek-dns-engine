@@ -42,9 +42,9 @@ jobs:
           # Keep the build script contract but let apk-tools ignore the empty preload shim.
           FAKEROOT_LIB="$RUNNER_TEMP/libfakeroot-placeholder.so"
           : > "$FAKEROOT_LIB"
-          export FAKEROOT_LIB
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          APK_TOOL="$SDK/staging_dir/host/bin/apk" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
+          FAKEROOT_LIB="$RUNNER_TEMP/libfakeroot-placeholder.so" APK_TOOL="$SDK/staging_dir/host/bin/apk" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
+          unset FAKEROOT_LIB
           sh build-ipk.sh "$GITHUB_WORKSPACE/dist"
           cp TEST-RESULT.txt "$GITHUB_WORKSPACE/dist/"
           cp "$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" "$GITHUB_WORKSPACE/dist/TGEEK-DNS-Engine-2.0.0-r2-source.tar.gz"
