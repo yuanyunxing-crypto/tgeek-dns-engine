@@ -15,7 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y fakeroot libfakeroot zstd binutils
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fakeroot zstd binutils dpkg-dev
+          # The OpenWrt SDK's bundled glibc is older than Ubuntu 24.04's
+          # libfakeroot. Use the ABI-compatible Ubuntu 20.04 library.
+          echo "deb http://archive.ubuntu.com/ubuntu focal universe" | sudo tee /etc/apt/sources.list.d/focal-universe.list
+          sudo apt-get update
+          cd "$RUNNER_TEMP"
+          apt-get download libfakeroot=1.24-1
+          mkdir -p "$RUNNER_TEMP/fakeroot-focal"
+          dpkg-deb -x libfakeroot_1.24-1_amd64.deb "$RUNNER_TEMP/fakeroot-focal"
+          test -r "$RUNNER_TEMP/fakeroot-focal/usr/lib/x86_64-linux-gnu/libfakeroot/libfakeroot-sysv.so"
       - name: Reassemble and verify source bundle
         run: |
           set -euo pipefail
@@ -38,13 +50,10 @@ jobs:
           set -euo pipefail
           cd "$SOURCE_DIR"
           export SDK="$RUNNER_TEMP/openwrt-sdk"
-          # The SDK ships a private glibc that is older than the runner libfakeroot.
-          # Keep the build script contract but let apk-tools ignore the empty preload shim.
-          FAKEROOT_LIB="$RUNNER_TEMP/libfakeroot-placeholder.so"
-          : > "$FAKEROOT_LIB"
+          FAKEROOT_LIB="$RUNNER_TEMP/fakeroot-focal/usr/lib/x86_64-linux-gnu/libfakeroot/libfakeroot-sysv.so"
+          export FAKEROOT_LIB
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          FAKEROOT_LIB="$RUNNER_TEMP/libfakeroot-placeholder.so" APK_TOOL="$SDK/staging_dir/host/bin/apk" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
-          unset FAKEROOT_LIB
+          APK_TOOL="$SDK/staging_dir/host/bin/apk" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
           sh build-ipk.sh "$GITHUB_WORKSPACE/dist"
           cp TEST-RESULT.txt "$GITHUB_WORKSPACE/dist/"
           cp "$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" "$GITHUB_WORKSPACE/dist/TGEEK-DNS-Engine-2.0.0-r2-source.tar.gz"
