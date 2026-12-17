@@ -8,17 +8,15 @@
 
 完整源码包按二进制分片存放于 `source/part-01.bin` 至 `source/part-06.bin`。GitHub Actions 会先重组并校验 SHA256，再解包运行测试与构建。
 
-本地还原源码包：
+本地还原源码包：`cat source/part-*.bin > TGEEK-DNS-Engine-2.0.0-r2-source.tar.gz`
 
-`cat source/part-*.bin > TGEEK-DNS-Engine-2.0.0-r2-source.tar.gz`
-
-源码包 SHA256：`d95baa2299e5a1fd40d041d5d921f09dfeda6746c2758b78af996f4ac2b1ad13`
+源码包 SHA256：`f5388bfdbd79e96ec7fda2c2a06b9c2b1bdd8ab4f8a5d09eacb7b8c1bf548b31`
 
 ## GitHub Actions
 
 - 推送到 `main`：自动运行单元测试、校验官方 OpenWrt SDK、构建 APK 与 IPK，并上传 30 天有效的 Actions Artifact。
 - 手动构建：打开 [Actions](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/workflows/build-release.yml)，选择 **Build TGEEK DNS Engine**，点击 **Run workflow**。
-- 首次 `release:` 提交在构建全部成功后创建 `v2.0.0-r2` 预发行版；普通提交只生成构建产物，不覆盖既有 Release。
+- `release:` 提交在构建全部成功后创建 `v2.0.0-r2` 预发行版；普通提交只生成构建产物，不覆盖既有 Release。
 
 ## 产物
 

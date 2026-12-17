@@ -20,7 +20,7 @@ jobs:
         run: |
           set -euo pipefail
           cat source/part-*.bin > "$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz"
-          echo 'd95baa2299e5a1fd40d041d5d921f09dfeda6746c2758b78af996f4ac2b1ad13  '"$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" | sha256sum -c -
+          echo 'f5388bfdbd79e96ec7fda2c2a06b9c2b1bdd8ab4f8a5d09eacb7b8c1bf548b31  '"$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/tgeek-dns-src"
           tar -xzf "$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" -C "$RUNNER_TEMP/tgeek-dns-src"
           echo "SOURCE_DIR=$RUNNER_TEMP/tgeek-dns-src" >> "$GITHUB_ENV"
