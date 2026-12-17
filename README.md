@@ -2,7 +2,7 @@
 
 **Preview / 隔离测试版。此版本不会自动切换生产 DNS。**
 
-本仓库构建 TGEEK DNS Engine 2.0.0-r2，目标为 OpenWrt 25.12.6 APKv3（x86_64 SDK）和 OpenWrt 24.10 IPK。
+本仓库构建 TGEEK DNS Engine 2.0.0-r2，目标为 OpenWrt 25.12.6 APKv3（x86_64 SDK）和 OpenWrt 24.10 opkg IPK。
 
 ## 源码
 
@@ -10,18 +10,18 @@
 
 本地还原源码包：`cat source/part-*.bin > TGEEK-DNS-Engine-2.0.0-r2-source.tar.gz`
 
-源码包 SHA256：`f5388bfdbd79e96ec7fda2c2a06b9c2b1bdd8ab4f8a5d09eacb7b8c1bf548b31`
+源码包 SHA256：`8bbb68cbe59a2dfc9139f977fccf1c7b826e5e4a72b77f11478d74e2ee96f5ac`
 
 ## GitHub Actions
 
 - 推送到 `main`：自动运行单元测试、校验官方 OpenWrt SDK、构建 APK 与 IPK，并上传 30 天有效的 Actions Artifact。
 - 手动构建：打开 [Actions](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/workflows/build-release.yml)，选择 **Build TGEEK DNS Engine**，点击 **Run workflow**。
-- `release:` 提交在构建全部成功后创建 `v2.0.0-r2` 预发行版；普通提交只生成构建产物，不覆盖既有 Release。
+- `release:` 提交在构建全部成功后创建或重建 `v2.0.0-r2` 预发行版。
 
 ## 产物
 
 - OpenWrt 25.12.6：`tgeek-dns-engine-2.0.0-r2-unsigned.apk`
-- OpenWrt 24.10：`tgeek-dns-engine_2.0.0-r2_all.ipk`
+- OpenWrt 24.10：`tgeek-dns-engine_2.0.0-r2_all.ipk`（标准 ar 外层封装，包含 `debian-binary`、`control.tar.gz`、`data.tar.gz`）
 - `SHA256SUMS`、单元测试结果、源码压缩包。
 
 下载后先核验对应安装包的 SHA256。APK 未签名，只在本次安装时使用 `apk add --allow-untrusted`，不要关闭系统签名校验。

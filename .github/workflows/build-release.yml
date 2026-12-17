@@ -15,12 +15,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y fakeroot zstd
+        run: sudo apt-get update && sudo apt-get install -y fakeroot libfakeroot zstd binutils
       - name: Reassemble and verify source bundle
         run: |
           set -euo pipefail
           cat source/part-*.bin > "$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz"
-          echo 'f5388bfdbd79e96ec7fda2c2a06b9c2b1bdd8ab4f8a5d09eacb7b8c1bf548b31  '"$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" | sha256sum -c -
+          echo '8bbb68cbe59a2dfc9139f977fccf1c7b826e5e4a72b77f11478d74e2ee96f5ac  '"$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/tgeek-dns-src"
           tar -xzf "$RUNNER_TEMP/tgeek-dns-engine-source.tar.gz" -C "$RUNNER_TEMP/tgeek-dns-src"
           echo "SOURCE_DIR=$RUNNER_TEMP/tgeek-dns-src" >> "$GITHUB_ENV"
@@ -38,6 +38,10 @@ jobs:
           set -euo pipefail
           cd "$SOURCE_DIR"
           export SDK="$RUNNER_TEMP/openwrt-sdk"
+          FAKEROOT_LIB="$(find /usr/lib -name 'libfakeroot-sysv.so' -print -quit)"
+          test -n "$FAKEROOT_LIB" && test -r "$FAKEROOT_LIB"
+          export FAKEROOT_LIB
+          echo "Using fakeroot library: $FAKEROOT_LIB"
           mkdir -p "$GITHUB_WORKSPACE/dist"
           APK_TOOL="$SDK/staging_dir/host/bin/apk" bash build-apk.sh "$GITHUB_WORKSPACE/dist"
           sh build-ipk.sh "$GITHUB_WORKSPACE/dist"
@@ -64,7 +68,7 @@ jobs:
         with:
           name: tgeek-dns-engine-2.0.0-r2
           path: dist
-      - name: Publish preview release after successful build
+      - name: Publish or rebuild preview release after successful build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -73,12 +77,11 @@ jobs:
           sha256sum -c SHA256SUMS
           cd ..
           if gh release view v2.0.0-r2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo 'v2.0.0-r2 already exists; leaving the published release unchanged.'
-            exit 0
+            gh release delete v2.0.0-r2 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
           fi
           gh release create v2.0.0-r2 dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --prerelease \
             --title 'TGEEK DNS Engine 2.0.0-r2 Preview' \
-            --notes 'OpenWrt 25.12.6 APKv3 + OpenWrt 24.10 IPK. Isolation-test preview only. Production DNS activation, old patch removal, Nikki device-routing changes, and router reboot are intentionally excluded. Hardware validation remains pending.'
+            --notes 'Rebuilt and validated OpenWrt 25.12.6 APKv3 + OpenWrt 24.10 opkg IPK (standard ar container). Includes Python tests, shell syntax checks, SDK SHA256 verification, fakeroot ownership check, IPK ar member and inner tar validation, and artifact SHA256SUMS. Isolation-test preview only: production DNS activation, old patch removal, Nikki routing changes, and router reboot are intentionally excluded. Hardware validation remains pending.'
