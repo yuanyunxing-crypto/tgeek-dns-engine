@@ -1,6 +1,8 @@
-# TGEEK DNS Engine V2.2 · 2.2.0-r3 开发候选
+# TGEEK DNS Engine V2.2 Preview 3 · 2.2.0-r3
 
-**开发分支，不是正式发布。不要在生产路由直接安装；旧版在线安装文档不适用于本分支。**
+**预览版，不是生产稳定版。安装不会自动应用联合配置。请先只读自检，再决定是否现场试运行。**
+
+[在线安装文档](TGEEK-DNS-Engine-2.2.0-r3-Install.md) · [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.3)
 
 ## r3 DNS 路径自检与恢复核验
 
@@ -42,15 +44,15 @@
 
 ## 安装与安全流程
 
-[在线安装文档](TGEEK-DNS-Engine-2.2.0-r2-Install.md)；安装不会自动迁移、应用或启用，APK 未签名仅本次允许。旧 V2.1 必须已经回退，禁止直接升级活动事务；通过在线安装入口检查。
+[在线安装文档](TGEEK-DNS-Engine-2.2.0-r3-Install.md)；安装不会自动迁移、应用或启用，APK 未签名仅本次允许。旧 V2.1 必须已经回退，禁止直接升级活动事务；通过在线安装入口检查。
 
 1. 现场 LAN 管理入口：先 `tgeek-dns integration-check`。有旧补丁先 `tgeek-dns migrate --dry-run` 明确确认迁移。原生联合配置启用后不执行旧补丁迁移。严格预检会阻断未支持布局、IP ACL、原生 DNS 端口冲突、不能验证的 Nikki 出口或 ACL。
 2. LuCI 服务 → TGEEK DNS Engine，保存配置（默认缓存、国外组也可不修改），再进行预检；确认应用五分钟试运行。CLI `tgeek-dns integration-apply`。
 3. 事务保存完整系统配置、原生 DNS 配置及精确管理的 UCI 字段到 `/root/tgeek-dns-integration/`，只管理 DNS 字段。使用原版 MosDNS 自定义配置，应用时 dnsmasq、MosDNS、Nikki 和 fw4 会短暂重载。不会停用原版 MosDNS；不会生成新的流量代理 ACL。
 4. 用两类真实设备分别检测广告拦截、国内外访问、内网名称、IPv6、Nikki 实际出口；检查 LuCI 分类状态及真实连接日志。预检和本机探测不能证明实际客户端/WAN 出口。试运行五分钟内确认 `tgeek-dns integration-confirm`，超时或应用失败尝试安全恢复。后续用户改变 Nikki MAC 时，重新核验当前生效 ACL 后同步。
-5. `tgeek-dns integration-stop` 恢复精确 DNS 字段及原版配置文件，不覆盖后续修改的 Nikki MAC/流量规则。如果管理的 DNS 字段或文件另有修改/未提交 UCI，会暂停分类并阻止强制覆盖，提示现场核对备份。回退后清除旧错误显示。不得在活动事务直接卸载或升级；只有恢复验收后才升级。
+5. `tgeek-dns integration-stop` 恢复精确 DNS 字段及原版配置文件，不覆盖后续修改的 Nikki MAC/流量规则。如果管理的 DNS 字段或文件另有修改/未提交 UCI，会暂停分类并阻止强制覆盖，提示现场核对备份。回退后保留上一轮失败原因并核验防火墙残留。不得在活动事务直接卸载或升级；只有恢复验收后才升级。
 
-CLI: `tgeek-dns integration-status`、`integration-check`、`integration-apply`、`integration-confirm`、`integration-stop`、`integration-settings --settings-file /path/to/settings.json`、`integration-update`、`integration-ads-rollback`。旧版活动事务恢复使用 `production-stop`，未接管旧版无需重复迁移。所有设置保存需要明确操作，非活动配置文件编辑不影响原生 DNS。
+CLI: `tgeek-dns integration-diagnose`、`tgeek-dns integration-status`、`integration-check`、`integration-apply`、`integration-confirm`、`integration-stop`、`integration-settings --settings-file /path/to/settings.json`、`integration-update`、`integration-ads-rollback`。旧版活动事务恢复使用 `production-stop`，未接管旧版无需重复迁移。所有设置保存需要明确操作，非活动配置文件编辑不影响原生 DNS。
 
 ## 构建和验证
 
