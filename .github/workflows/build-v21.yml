@@ -1,0 +1,97 @@
+name: Build TGEEK DNS Engine V2.1 Preview
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/v2.1.0-preview.1']
+permissions:
+  contents: read
+jobs:
+  runtime-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+      - name: Install DNS client
+        run: sudo apt-get update && sudo apt-get install -y dnsutils
+      - uses: actions/checkout@v4
+        with:
+          repository: IrineSistiana/mosdns
+          ref: v5.3.4
+          path: upstream-mosdns
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Compile upstream MosDNS
+        working-directory: upstream-mosdns
+        run: go build -o "$RUNNER_TEMP/mosdns" .
+      - name: Runtime smoke (local fixtures, no external DNS query)
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/smoke_mosdns.py "$RUNNER_TEMP/mosdns"
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test source
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v 2>&1 | tee dist/TEST-RESULT.txt
+          sh -n root/usr/bin/tgeek-dns scripts/build-ipk.sh
+          bash -n scripts/fetch-sdk.sh scripts/build-apk.sh
+      - name: Build native OpenWrt 24 IPK
+        run: sh scripts/build-ipk.sh dist
+      - name: Fetch SHA256-pinned OpenWrt SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd
+          bash scripts/fetch-sdk.sh "$RUNNER_TEMP/openwrt-sdk"
+      - name: Build native APKv3 without fakeroot
+        run: |
+          set -euo pipefail
+          sudo -n env APK_TOOL="$RUNNER_TEMP/openwrt-sdk/staging_dir/host/bin/apk" bash scripts/build-apk.sh dist
+          sudo chown -R "$(id -u):$(id -g)" dist
+      - name: Source and checksums
+        run: |
+          git archive --format=tar.gz --prefix=tgeek-dns-engine-2.1.0-r1/ HEAD > dist/TGEEK-DNS-Engine-2.1.0-r1-source.tar.gz
+          cd dist
+          sha256sum *.apk *.ipk *.tar.gz *.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tgeek-dns-engine-2.1.0-r1
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: [runtime-smoke, packages]
+    if: github.ref == 'refs/heads/release/v2.1.0-preview.1'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tgeek-dns-engine-2.1.0-r1
+          path: dist
+      - name: Publish non-production prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          if gh release view v2.1.0-preview.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; do not overwrite an existing published build."
+            exit 1
+          fi
+          gh release create v2.1.0-preview.1 dist/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "TGEEK DNS Engine V2.1 Preview 1" \
+            --notes 'Independent preview. CI includes unit tests, MosDNS v5.3.4 isolated runtime smoke, official SDK checksum and package verification. Production activation is disabled pending router acceptance. OpenWrt 25.12 APK and 24.10 IPK included; unsigned APK requires per-install trust override.'
