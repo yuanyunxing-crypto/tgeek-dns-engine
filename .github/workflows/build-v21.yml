@@ -49,6 +49,12 @@ jobs:
           go build -o "$RUNNER_TEMP/mosdns-r15" .
       - name: Native r15 adblock_set and stats_api runtime smoke
         run: PYTHONDONTWRITEBYTECODE=1 python3 tests/smoke_native.py "$RUNNER_TEMP/mosdns-r15" --patched
+      - name: Verify native Nikki merge keeps explicit empty DNS hijack
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP" go install github.com/mikefarah/yq/v4@v4.44.3
+          export PATH="$RUNNER_TEMP:$PATH"
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/smoke_tun_mixin.py
       - name: Isolated nftables syntax and timeout smoke
         run: |
           PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=root/usr/libexec/tgeek-dns-v21 python3 -c 'import native; print("table inet fw4 {\n"+native.FW_TEXT+"}")' > "$RUNNER_TEMP/tdge22.nft"
@@ -127,7 +133,7 @@ jobs:
           gh release create v2.2.0-preview.2 dist/* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "TGEEK DNS Engine V2.2 Preview 2" \
-            --notes 'Preview 2 fixes r15 adblock_set and stats_api compatibility, plus reversible native TUN DNS overwrite of standard inherited port-53 entries. Native MosDNS/Nikki DNS configuration coordinator. One original MosDNS service, three DNS entries; only DNS-specific UCI keys and expiring MAC classification synced from live Nikki. Managed domain exceptions, native ads and optional subscriptions. No changes to device proxy lists or traffic rules. Limited MAC whitelist preview; explicit preflight and five-minute trial required. CI verifies local fixtures; live OpenWrt/Nikki cutover still needs onsite validation. OpenWrt 25 APK and 24 IPK; unsigned APK requires per-install trust override.'
+            --notes 'Preview 2 fixes r15 adblock_set and stats_api compatibility, plus reversible native TUN DNS overwrite of standard inherited port-53 entries with explicitly empty list to prevent Mihomo defaults. Native MosDNS/Nikki DNS configuration coordinator. One original MosDNS service, three DNS entries; only DNS-specific UCI keys and expiring MAC classification synced from live Nikki. Managed domain exceptions, native ads and optional subscriptions. No changes to device proxy lists or traffic rules. Limited MAC whitelist preview; explicit preflight and five-minute trial required. CI verifies local fixtures; live OpenWrt/Nikki cutover still needs onsite validation. OpenWrt 25 APK and 24 IPK; unsigned APK requires per-install trust override.'
 
       - name: Publish the exact release packages to raw online directory
         run: |

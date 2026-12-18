@@ -84,7 +84,7 @@ return view.extend({
                     E('p',{},['MosDNS 保持原版进程；Nikki 控制设备和流量；只管理 DNS 参数与受限的 MAC DNS 分类规则。']),
                     div('td22-actions',[
                         act('check','联合配置预检',function(){launch('native-check',false);},true),
-                        act('apply','应用并试运行（5 分钟）',function(){ask('native-apply','应用联合配置','会备份 DNS 参数（包括原 TUN DNS 劫持列表），按预检通过 Nikki 原生覆盖清除标准继承的 DNS 劫持，不关闭 TUN；安装受限 DNS 分类规则并短暂重启原版服务。未确认尝试恢复。');},true),
+                        act('apply','应用并试运行（5 分钟）',function(){ask('native-apply','应用联合配置','会备份 DNS 参数（包括原 TUN DNS 劫持列表），按预检通过 Nikki 原生覆盖和仅含显式空 DNS 劫持列表的 Mixin 消除标准继承劫持（备份原文件），不关闭 TUN；安装受限 DNS 分类规则并短暂重启原版服务。未确认尝试恢复。');},true),
                         act('confirm','确认试运行',function(){ask('native-confirm','确认试运行','先实测代理与绕过设备的国内、国外、广告过滤、内网名称和 IPv6。');},true),
                         act('stop','安全恢复',function(){ask('native-stop','恢复原生配置','只恢复 TGEEK 修改的 DNS 字段，保留 Nikki 设备名单与流量规则。');},false)
                     ]),

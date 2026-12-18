@@ -5,7 +5,7 @@
 ## Preview 2 修复
 
 - 兼容 MosDNS v5.3.4-r15 原生 `adblock_set`（blocklist/adlist）与 `stats_api`（stats_collector），保留原插件及参数；不会将广告格式强制转换为 domain_set。
-- Nikki `tun_dns_hijack=0` 表示不覆盖订阅。若实际 TUN 为原生手动路由、仅继承标准 TCP/UDP 53 劫持，且核验原生 init 覆盖机制，应用时使用 `tun_dns_hijack=1` 与删除 `tun_dns_hijacks` 列表来清空劫持（不是开启 DNS 劫持）；保存并回退两项原值。TUN 保持启用，不修改转发模式或 ACL。应用后必须验证生效配置无劫持、TUN 非 DNS 参数及流量规则未变，否则回滚。自定义劫持、额外 TUN listener 或自动路由暂阻断。
+- Nikki `tun_dns_hijack=0` 表示不覆盖订阅。若实际 TUN 为原生手动路由、仅继承标准 TCP/UDP 53 劫持，且核验原生 init 覆盖机制，应用时使用 `tun_dns_hijack=1` 与删除 `tun_dns_hijacks` 列表来覆盖旧劫持，再经原生 `/etc/nikki/mixin.yaml` 明确生成 `tun.dns-hijack: []`（Mihomo 1.19.35 缺省为 0.0.0.0:53，不能只删除字段）。仅允许当前未启用且无实际内容的 Mixin；备份原文件及相关 UCI 字段，安全恢复时还原。TUN 保持启用，不修改转发模式或 ACL。应用后必须验证生效配置为显式空列表、TUN 非 DNS 参数及流量规则未变，否则回滚。自定义劫持、额外 TUN listener 或自动路由暂阻断。
 - 未启用联合配置时显示明确状态；过期（跨版本）预检不能用于应用。
 
 ## DNS 架构

@@ -38,23 +38,28 @@ class NativeTest(unittest.TestCase):
         if [ "$overwrite_tun_dns_hijack" = 1 ]; then
             yq -M -i 'del(.tun.dns-hijack)' "$RUN_PROFILE_PATH"
         fi
+        yq -M -i '...' "$RUN_PROFILE_PATH" "$MIXIN_FILE_PATH" -
         """
         with tempfile.TemporaryDirectory() as td:
             f=pathlib.Path(td)/"nikki";f.write_text(txt)
-            self.assertTrue(n.tun_override_supported(f))
+            inc=pathlib.Path(td)/"include.sh";inc.write_text('HOME_DIR="/etc/nikki"\nMIXIN_FILE_PATH="$HOME_DIR/mixin.yaml"\n')
+            self.assertTrue(n.tun_override_supported(f,inc))
             f.write_text(txt.replace("del(.tun.dns-hijack)","del(.tun)"))
-            self.assertFalse(n.tun_override_supported(f))
+            self.assertFalse(n.tun_override_supported(f,inc))
     def test_company_tun_native_overwrite_and_validation(self):
         runtime=self.company_tun()
-        with patch.object(n.legacy,"get",return_value="0"),patch.object(n,"tun_override_supported",return_value=True),patch.object(n.legacy,"section_names",return_value=[]),patch.object(n.legacy,"local_suffixes",return_value=["lan"]):
+        with patch.object(n.legacy,"get",return_value="0"),patch.object(n,"tun_override_supported",return_value=True),patch.object(n,"empty_mixin",return_value=""),patch.object(n.legacy,"section_names",return_value=[]),patch.object(n.legacy,"local_suffixes",return_value=["lan"]):
             plan=n.tun_dns_plan(runtime,allow_inherited=True)
             self.assertTrue(plan["overwrite"] and plan["inherited"])
             keys,_=n.prepare_uci(runtime,n.settings({}))
             self.assertEqual(keys["nikki.mixin.tun_dns_hijack"],(["1"],False))
             self.assertEqual(keys["nikki.mixin.tun_dns_hijacks"],(None,True))
+            self.assertEqual(keys["nikki.mixin.mixin_file_content"],(["1"],False))
             self.assertFalse(any(k=="nikki.mixin.tun_enabled" or ".proxy." in k or "access_control" in k for k in keys))
             with self.assertRaises(e.Blocked):n.tun_dns_plan(runtime,allow_inherited=False)
             clean=copy.deepcopy(runtime);del clean["tun"]["dns-hijack"]
+            with self.assertRaises(e.Blocked):n.tun_dns_plan(clean,allow_inherited=False)
+            clean["tun"]["dns-hijack"]=[]
             n.tun_dns_plan(clean,allow_inherited=False)
             self.assertEqual(n.tun_routing_hash(runtime),n.tun_routing_hash(clean))
             clean["tun"]["stack"]="system"
@@ -68,6 +73,15 @@ class NativeTest(unittest.TestCase):
             with self.assertRaises(e.Blocked):n.tun_dns_plan(runtime,allow_inherited=True)
         with patch.object(n.legacy,"get",return_value="0"),patch.object(n,"tun_override_supported",return_value=False):
             with self.assertRaises(e.Blocked):n.tun_dns_plan(self.company_tun(),allow_inherited=True)
+    def test_dormant_mixin_guard_and_rollback_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=pathlib.Path(td)/"mixin.yaml";p.write_text("# original default\n")
+            self.assertEqual(n.empty_mixin(p),"# original default\n")
+            p.write_text("rules:\n  - MATCH,DIRECT\n")
+            with self.assertRaises(e.Blocked):n.empty_mixin(p)
+            with patch.object(n,"NIKKI_MIXIN",p):
+                self.assertNotIn(p,n.owned_paths({"manifest":{}}))
+                self.assertIn(p,n.owned_paths({"manifest":{str(p):None}}))
     def test_tun_delete_list_and_restore(self):
         with patch.object(n.legacy,"uci_del") as delete,patch.object(n.legacy,"uci_add") as add:
             key="nikki.mixin.tun_dns_hijacks"
