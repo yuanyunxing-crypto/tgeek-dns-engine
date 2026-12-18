@@ -31,6 +31,43 @@ class NativeTest(unittest.TestCase):
         self.assertNotIn("adlist",{p["tag"] for p in cfg_off["plugins"]})
         sample["plugins"].append(copy.deepcopy(sample["plugins"][0]))
         with self.assertRaises(e.Blocked):n.build_config(sample,n.settings({}),"/etc/tgeek-dns-engine/v22/rules")
+    def test_custom_mode_requires_apple_only_when_enabled(self):
+        original=self.sample()
+        original["plugins"]=[p for p in original["plugins"] if p["tag"]!="geosite_apple"]
+        cfg=n.build_config(original,n.settings({}),"/etc/tgeek-dns-engine/v22/rules",apple=False)
+        self.assertNotIn("geosite_apple",{p["tag"] for p in cfg["plugins"]})
+        with self.assertRaises(e.Blocked):n.build_config(original,n.settings({}),"/etc/tgeek-dns-engine/v22/rules",apple=True)
+
+    def test_native_geo_dependencies_and_original_type(self):
+        files=["/var/mosdns/geosite_cn.txt","/var/mosdns/geosite_apple.txt","/var/mosdns/geosite_category-ads-all.txt","/etc/mosdns/rule/adlist/test.txt"]
+        self.assertEqual(n.geo_export_tags(files),["apple","category-ads-all"])
+        for bad in ("/var/mosdns/disable-ads.txt","/var/mosdns/geosite_a';x.txt","/var/mosdns/sub/geosite_apple.txt"):
+            with self.assertRaises(e.Blocked):n.geo_export_tags([bad])
+        self.assertIsNone(n.geo_original_kind("config mosdns 'config'\n"))
+        self.assertIs(n.geo_original_kind("config mosdns 'config'\n option geosite_tags 'a b'\n"),False)
+        self.assertIs(n.geo_original_kind("config mosdns 'config'\n list geosite_tags 'a'\n"),True)
+        with self.assertRaises(e.Blocked):n.geo_original_kind("config mosdns 'config'\n list geosite_tags 'a'\n option geosite_tags 'b'\n")
+
+    def test_native_rule_files_reject_missing_geosite_before_apply(self):
+        with tempfile.TemporaryDirectory() as td:
+            d=pathlib.Path(td)
+            cn=d/"geosite_cn.txt";cn.write_text("domain:baidu.com\n")
+            apple=d/"geosite_apple.txt"
+            cfg={"plugins":[e.plugin("geosite_cn","domain_set",{"files":[str(cn)]}),
+                            e.plugin("geosite_apple","domain_set",{"files":[str(apple)]})]}
+            with self.assertRaisesRegex(e.Blocked,"geosite_apple.txt"):n.native_rule_files(cfg,roots=(td+"/",))
+            apple.write_text("")
+            with self.assertRaisesRegex(e.Blocked,"规则为空"):n.native_rule_files(cfg,roots=(td+"/",))
+            apple.write_text("domain:apple.com.cn\n")
+            self.assertEqual(n.native_rule_files(cfg,roots=(td+"/",)),sorted(map(str,(cn,apple))))
+        with patch.object(n,"tun_dns_plan",return_value={"overwrite":False}),patch.object(n.legacy,"section_names",return_value=[]),patch.object(n.legacy,"local_suffixes",return_value=["lan"]):
+            updates,_=n.prepare_uci({"dns":{}},n.settings({}),{"update":True,"desired":["existing","apple","category-ads-all"]})
+            self.assertEqual(updates[n.GEO_KEY],(["existing","apple","category-ads-all"],True))
+
+    def test_health_reports_actual_dns_status(self):
+        with patch.object(e,"query",return_value={"status":"SERVFAIL","answers":[]}),patch.object(e,"run",return_value="running"),patch.object(n.time,"sleep"):
+            with self.assertRaisesRegex(e.Blocked,"53.*SERVFAIL.*running"):n.health()
+
     def company_tun(self):
         return {"tun":{"enable":True,"stack":"mixed","dns-hijack":["any:53","tcp://any:53"],"auto-route":False,"auto-redirect":False,"auto-detect-interface":False,"device":"nikki","disable-icmp-forwarding":True},"dns":{"fake-ip-filter":[]}}
     def test_nikki_native_override_source_guard(self):
