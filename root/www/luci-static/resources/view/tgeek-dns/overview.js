@@ -86,7 +86,7 @@ return view.extend({
                     E('p',{},['MosDNS 保持原版进程；Nikki 控制设备和流量；只管理 DNS 参数与受限的 MAC DNS 分类规则。']),
                     div('td22-actions',[
                         act('check','联合配置预检',function(){launch('native-check',false);},true),
-                        act('apply','应用并试运行（5 分钟）',function(){ask('native-apply','应用联合配置','会备份 DNS 参数（包括原 TUN DNS 劫持列表），按预检通过 Nikki 原生覆盖和仅含显式空 DNS 劫持列表的 Mixin 消除标准继承劫持（备份原文件），不关闭 TUN；安装受限 DNS 分类规则并短暂重启原版服务。未确认尝试恢复。');},true),
+                        act('apply','应用并试运行（5 分钟）',function(){ask('native-apply','应用联合配置','会备份 DNS 参数（包括原 TUN DNS 劫持列表），按预检通过 Nikki 原生覆盖和仅含显式空 DNS 劫持列表的 Mixin 消除标准继承劫持（备份原文件），不关闭 TUN；安装严格防泄露规则并短暂重启原版服务。受保护接口的外部 DNS 会被阻断；分类失效时两类设备 DNS 暂停。未确认尝试恢复。');},true),
                         act('confirm','确认试运行',function(){ask('native-confirm','确认试运行','先实测代理与绕过设备的国内、国外、广告过滤、内网名称和 IPv6。');},true),
                         act('stop','安全恢复',function(){ask('native-stop','恢复原生配置','只恢复 TGEEK 修改的 DNS 字段，保留 Nikki 设备名单与流量规则。');},false)
                     ]),
@@ -94,6 +94,12 @@ return view.extend({
                     p.proxy_verification?E('p',{'class':p.proxy_verification.ok?'td22-good':'td22-bad'},[(p.proxy_verification.message||'')+' '+(p.proxy_verification.chain||[]).map(function(c){return c.name+' ('+c.type+')';}).join(' → ')]):E('span'),
                     p.tun_dns_plan?E('p',{},[p.tun_dns_plan.message]):E('span'),
                     lines(p.blockers),lines(p.warnings)
+                ]),
+                card('严格 DNS 防泄露',[
+                    kv('保护状态',s.active?(s.guard&&s.guard.intact?(s.guard.ready?'规则已启用 · 分类就绪':'规则已启用 · 分类失效，暂停 DNS'):'异常 · 无法核验规则'):'未启用'),
+                    kv('受保护接口',(s.guard&&s.guard.scope||[]).join(' / ')||'—'),
+                    E('p',{},['拦截受保护接口的外部 TCP/UDP 53、DoT/DoQ 853、直接访问内部 DNS 端口及 Google/Cloudflare 常见固定 DoH 地址 443；阻止路由器直接连接配置中的国外 DoH 地址 443。分类租约失效时两类设备 DNS 暂停。']),
+                    E('p',{'class':'td22-warn'},['仅保护已核验的 Nikki LAN 接口；不保证识别应用自带 DoH、VPN 或旁路网关。变更设备分类有同步窗口，切换接口须先恢复再部署。实际 WAN 出口仍需测试。'])
                 ]),
                 card('DNS 路径自检',[
                     E('p',{},['独立于接管操作；只读取配置并发送标准 DNS 测试请求，不重启服务、不修改设备名单。']),
