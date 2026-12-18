@@ -1,35 +1,63 @@
-# TGEEK DNS Engine 2.0.0-r2
+# TGEEK DNS Engine
 
-**Preview / 隔离测试版。此版本不会自动切换生产 DNS。**
+**当前预发行版：V2.1 Preview 3（2.1.0-r4）**
 
-本仓库构建 TGEEK DNS Engine 2.0.0-r2，目标为 OpenWrt 25.12.6 APKv3（x86_64 SDK）和 OpenWrt 24.10 opkg IPK。
+面向 OpenWrt 25.12（APK）和 24.10（IPK）的独立 DNS 管理插件。采用 MosDNS 内核和 Nikki 原生设备访问控制，实现代理设备与绕过设备的双路径解析、国内共享缓存、DIRECT 国内重新解析、可配置国外 DNS 代理组及有确认步骤的生产接管。
 
-## 源码
+> 此版本是生产接管候选预览版，不是正式稳定版。安装不会自动接管 DNS、不自动清除旧补丁；接管与真实客户端、IPv6、DNS 出口需现场验收。
 
-完整源码包按二进制分片存放于 `source/part-01.bin` 至 `source/part-06.bin`。GitHub Actions 会先重组并校验 SHA256，再解包运行测试与构建。
+## 下载与安装
 
-本地还原源码包：`cat source/part-*.bin > TGEEK-DNS-Engine-2.0.0-r2-source.tar.gz`
+| 入口 | 当前版本 |
+|---|---|
+| [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.1.0-preview.3) | Preview 3 / 2.1.0-r4 |
+| [完整在线安装文档](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/blob/release/v2.1.0-preview.3/TGEEK-DNS-Engine-2.1.0-r4-Install.md) | OpenWrt 24/25 自动识别 |
+| [APK 下载目录](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/tree/release/v2.1.0-preview.3/release/v2.1.0-preview.3/apk) | APK 与 SHA256SUMS |
+| [IPK 下载目录](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/tree/release/v2.1.0-preview.3/release/v2.1.0-preview.3/ipk) | IPK 与 SHA256SUMS |
+| [完整可审阅源码与说明](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/tree/release/v2.1.0-preview.3) | 独立发布分支 |
+| [CI 构建与测试记录](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/runs/50208823126) | 单元测试、运行时测试、双格式构建、发布 |
 
-源码包 SHA256：`8bbb68cbe59a2dfc9139f977fccf1c7b826e5e4a72b77f11478d74e2ee96f5ac`
+### 一键在线安装
 
-## GitHub Actions
+在现场通过可信 LAN IP 登录 OpenWrt root SSH。已接管生产 DNS 的设备须先停止接管，再升级。以下脚本从 raw.githubusercontent.com 下载，检验固定 SHA256，不使用 Release 附件下载跳转。
 
-- 推送到 `main`：自动运行单元测试、校验官方 OpenWrt SDK、构建 APK 与 IPK，并上传 30 天有效的 Actions Artifact。
-- 手动构建：打开 [Actions](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/workflows/build-release.yml)，选择 **Build TGEEK DNS Engine**，点击 **Run workflow**。
-- `release:` 提交在构建全部成功后创建或重建 `v2.0.0-r2` 预发行版。
+```sh
+(
+set -eu
+URL="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.1.0-preview.3/install-online.sh"
+cd "$(mktemp -d /tmp/tgeek-dns-r4.XXXXXX)"
+if command -v curl >/dev/null 2>&1; then
+    curl -fLsS --connect-timeout 15 --max-time 180 --retry 2 \
+        -o install-online.sh "$URL"
+else
+    wget -T 180 -O install-online.sh "$URL"
+fi
+echo "d248cb0a05df0a22ce9eb8a3a0479fd32a2e9efdc3e1c3fd9dc2994624e9c026  install-online.sh" | sha256sum -c -
+sh install-online.sh
+)
+```
 
-## 产物
+安装完成后进入 **服务 → TGEEK DNS Engine**，先执行只读预检：
 
-- OpenWrt 25.12.6：`tgeek-dns-engine-2.0.0-r2-unsigned.apk`
-- OpenWrt 24.10：`tgeek-dns-engine_2.0.0-r2_all.ipk`（标准 ar 外层封装，包含 `debian-binary`、`control.tar.gz`、`data.tar.gz`）
-- `SHA256SUMS`、单元测试结果、源码压缩包。
+```sh
+tgeek-dns production-check
+```
 
-下载后先核验对应安装包的 SHA256。APK 未签名，只在本次安装时使用 `apk add --allow-untrusted`，不要关闭系统签名校验。
+旧补丁已迁移的设备不必再次迁移。第一次安装且有旧补丁时，请先使用 `tgeek-dns migrate --dry-run` 检查，再明确确认迁移。生产预检成功也须现场实测代理和绕过终端；五分钟试运行未确认会自动尝试回退。未确认前不得宣称正式接管成功。
 
-## 安全边界
+APK 未签名，仅对本次安装使用 `--allow-untrusted`，不关闭全局签名。依赖及完整功能、阻断条件与恢复流程参见[发布分支 README](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/blob/release/v2.1.0-preview.3/README.md)。
 
-r2 仅用于隔离检查和预览测试：不覆盖原版 MosDNS 配置，不停止现有 MosDNS / Nikki，不改 Nikki 节点、策略组、设备分流、访问控制、订阅或自定义规则，不接管 DHCP，不迁移生产 DNS 端口，不重启路由器。`enable` 命令在本版本中安全锁定。
+## 双路径 DNS
 
-CI 构建成功不代表已完成真实设备验收；生产切换须另行完成 MosDNS 运行时、国内 DoH、Nikki 实际代理出口、IPv4 / IPv6、客户端解析和回滚验证。
+- 不代理设备：53 → MosDNS → 国内 DoH，真实 IP。
+- 代理设备：Nikki 原生 DNS ACL → 1053；国内及 DIRECT 解析转入 5335，未知/代理域名通过所选代理组使用国外 DoH。默认「🚀 默认代理」，修改组须先停止接管。
+- 53/5335 共用 16000 条国内缓存；5354 为 dnsmasq 本地 DNS，保留 DHCP 及局域网名称解析。
+- 不重新维护设备 IP/MAC 名单、不安装旧 DNS Guard；不覆盖原版 MosDNS 初始化脚本。原版定制规则不自动导入，配置留作恢复。
 
-详细设计、命令和安装步骤见解包后的 `README.md`。
+## 版本历史
+
+- [V2.1 Preview 3 · 2.1.0-r4](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.1.0-preview.3) — 当前生产接管候选。
+- [V2.1 Preview 2.1 · 2.1.0-r3](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.1.0-preview.2.1) — 旧补丁迁移和隔离测试。
+- [历史 Releases](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases) — 旧包仅作历史参考。
+
+注意：默认 main 分支保留早期 2.0.0-r2 源码分片与历史构建工作流；当前版本实际源码、构建工作流与安装文件均在上方明确链接的 release/v2.1.0-preview.3 分支。不要用旧版 main 工作流构建当前版本。
