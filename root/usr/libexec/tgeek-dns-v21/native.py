@@ -1,0 +1,822 @@
+#!/usr/bin/env python3
+"""V2.2 native-service configuration coordinator. Never launches a DNS process."""
+import contextlib
+import copy
+import ipaddress
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import engine as e
+import migration as m
+import production as legacy
+
+STATE=Path("/etc/tgeek-dns-engine/v22")
+BACKUPS=Path("/root/tgeek-dns-integration")
+CUSTOM=Path("/etc/mosdns/config_custom.yaml")
+INCLUDE=Path("/etc/nftables.d/55-tgeek-dns-v22.nft")
+CONFIG=STATE/"settings.json"
+JOURNAL=STATE/"journal.json"
+PLAN=e.BASE/"native-plan.json"
+SYNC=e.BASE/"native-sync.json"
+UPDATE=STATE/"update.json"
+PREFIX="tgeek_dns_v22_"
+MAIN=53
+PROXY=5533
+DIRECT=5335
+LOCAL=5354
+API=9091
+AWA="https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Mosdns_v5-Only.Ads.txt"
+SENTINEL="full:tgeek-empty-rule.invalid"
+RULES=("allow","block","domestic","foreign")
+DEFAULTS={"group":"🚀 默认代理","cache_size":16000,"persistent_cache":False,
+          "awa":False,"subscriptions":[],"auto_update":False,
+          "rules":{k:[] for k in RULES}}
+MAC=re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",re.I)
+IFACE=re.compile(r"[A-Za-z0-9_.:@-]{1,15}")
+# All keys are managed DNS parameters; no proxy, rule, MAC, IP or routing options.
+NIK_FIELDS={"dns_nameserver":"1","dns_nameserver_policy":"1","fake_ip_filter":"1",
+            "fake_ip_filter_mode":"blacklist","dns_direct_nameserver_follow_policy":"0",
+            "dns_respect_rules":"1","dns_doh_prefer_http3":"0"}
+DH_FIELDS={"port":"5354","noresolv":"1","domainneeded":"1","boguspriv":"1"}
+MOS_FIELDS={"configfile":str(CUSTOM),"listen_port":"53","redirect":"0","local_dns_redirect":"0"}
+OWNED_PATHS=(CUSTOM,INCLUDE)
+SET4="tdge22_v4"
+SET6="tdge22_v6"
+FW_TEXT='''# TGEEK DNS Engine V2.2: only DNS classification; no packet proxy marks.
+set tdge22_v4 {
+    type ifname . ether_addr
+    flags timeout
+    timeout 15s
+    gc-interval 1s
+}
+set tdge22_v6 {
+    type ifname . ether_addr
+    flags timeout
+    timeout 15s
+    gc-interval 1s
+}
+chain tdge22_dns_classify {
+    type nat hook prerouting priority dstnat - 2; policy accept;
+    fib daddr type local meta nfproto ipv4 iifname . ether saddr @tdge22_v4 meta l4proto { tcp, udp } th dport 53 counter redirect to :5533
+    fib daddr type local meta nfproto ipv6 iifname . ether saddr @tdge22_v6 meta l4proto { tcp, udp } th dport 53 counter redirect to :5533
+}
+chain tdge22_dns_input {
+    type filter hook input priority filter - 10; policy accept;
+    iifname "lo" return
+    meta nfproto ipv4 iifname . ether saddr @tdge22_v4 meta l4proto { tcp, udp } th dport 5533 ct status dnat return
+    meta nfproto ipv6 iifname . ether saddr @tdge22_v6 meta l4proto { tcp, udp } th dport 5533 ct status dnat return
+    meta l4proto { tcp, udp } th dport 5533 counter drop
+}
+'''
+
+def private(p):
+    p.mkdir(parents=True,mode=0o700,exist_ok=True)
+    if p.is_symlink() or p.stat().st_uid!=0 or p.stat().st_mode&0o077:raise e.Blocked("状态目录不安全")
+
+def read(p,default=None):
+    if p.is_symlink():raise e.Blocked("拒绝符号链接")
+    return e.load(p) if p.is_file() else default
+
+def write(p,text,mode=0o600):
+    if p.is_symlink():raise e.Blocked("拒绝覆盖符号链接")
+    fd,name=tempfile.mkstemp(prefix=".tdge-",dir=p.parent)
+    try:
+        with os.fdopen(fd,"w") as f:f.write(text)
+        os.chmod(name,mode);os.replace(name,p)
+    finally:
+        if os.path.exists(name):os.unlink(name)
+
+def save(p,obj):
+    write(p,json.dumps(obj,ensure_ascii=False,indent=2)+"\n")
+
+def canonical_domains(text,*,ads=False,limit=25000):
+    """Only supported domain-set syntax. No executable or regex data."""
+    if not isinstance(text,str) or len(text)>3_000_000:raise e.Blocked("规则文本超出上限")
+    items=set()
+    for line in text.splitlines():
+        value=line.strip()
+        if not value or value.startswith("#"):continue
+        typ,sep,name=value.partition(":")
+        if not sep:typ,name="domain",typ
+        typ=typ.lower();name=name.lower().rstrip(".")
+        if typ=="keyword" and ads:
+            if len(name)<5 or "." not in name or not re.fullmatch(r"[a-z0-9._-]{5,253}",name):raise e.Blocked("广告 keyword 格式无效")
+        elif typ in ("full","domain"):
+            try:name=name.encode("idna").decode("ascii")
+            except UnicodeError:raise e.Blocked("域名无效")
+            if "." not in name or not e.valid_suffix(name):raise e.Blocked("域名规则格式无效")
+            try:ipaddress.ip_address(name)
+            except ValueError:pass
+            else:raise e.Blocked("域名规则不能填写 IP")
+        else:raise e.Blocked("仅支持 domain/full；订阅额外支持受限 keyword")
+        items.add(typ+":"+name)
+        if len(items)>limit:raise e.Blocked("规则条数超过上限")
+    return sorted(items)
+
+def validate_url(url):
+    if not isinstance(url,str) or len(url)>512:raise e.Blocked("订阅 URL 无效")
+    try:u=urllib.parse.urlsplit(url)
+    except ValueError:raise e.Blocked("订阅 URL 无效")
+    if u.scheme!="https" or not u.hostname or u.username or u.password or u.fragment or u.port not in (None,443) or not u.path.startswith("/"):
+        raise e.Blocked("订阅必须使用不含凭据的 HTTPS URL")
+    if not e.valid_suffix(u.hostname) or "." not in u.hostname or any(ord(c)<=32 for c in url):
+        raise e.Blocked("订阅域名无效")
+    return url
+
+def settings(obj=None):
+    d=copy.deepcopy(DEFAULTS)
+    if obj is None:obj=read(CONFIG,{})
+    if not isinstance(obj,dict) or set(obj)-set(d):raise e.Blocked("配置字段无效")
+    d.update(obj)
+    if not legacy.group_valid(d["group"]):raise e.Blocked("代理组名称无效")
+    if type(d["cache_size"])!=int or not 1000<=d["cache_size"]<=100000:raise e.Blocked("缓存容量必须为 1000–100000")
+    for k in ("persistent_cache","awa","auto_update"):
+        if type(d[k])!=bool:raise e.Blocked("开关类型无效")
+    if not isinstance(d["subscriptions"],list) or len(d["subscriptions"])>5:raise e.Blocked("最多五个自定义订阅")
+    d["subscriptions"]=list(dict.fromkeys(validate_url(u) for u in d["subscriptions"]))
+    if not isinstance(d["rules"],dict) or set(d["rules"])!=set(RULES):raise e.Blocked("规则分类无效")
+    for k,v in d["rules"].items():
+        if not isinstance(v,list) or not all(isinstance(x,str) for x in v):raise e.Blocked("规则格式无效")
+        d["rules"][k]=canonical_domains("\n".join(v),limit=10000)
+    def names(key):return {x.split(":",1)[1] for x in d["rules"][key]}
+    if names("domestic") & names("foreign") or names("allow") & names("block"):raise e.Blocked("存在同名冲突规则，请先修正")
+    return d
+
+def rule_dir():
+    d=STATE/"rules";private(d);return d
+
+def write_rules(opts):
+    d=rule_dir()
+    for k in RULES:write(d/(k+".txt"),"\n".join(opts["rules"][k] or [SENTINEL])+"\n")
+    for k in ("ads","presets"):
+        p=d/(k+".txt")
+        if not p.exists():write(p,SENTINEL+"\n")
+    # Conservative exact exceptions; no broad Apple/Microsoft/Steam overrides.
+    write(d/"presets.txt","full:captive.apple.com\nfull:www.msftconnecttest.com\nfull:dns.msftncsi.com\n")
+    suffixes=legacy.local_suffixes()
+    write(d/"private.txt","\n".join("domain:"+s for s in suffixes)+"\nregexp:^[^.]+\\.?$\n")
+
+def native_tags(cfg,tag,typ):
+    found=[p for p in cfg.get("plugins",[]) if p.get("tag")==tag]
+    if not found:return None
+    if len(found)!=1 or found[0].get("type")!=typ:raise e.Blocked("原版插件结构不支持："+tag)
+    return copy.deepcopy(found[0])
+
+def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local=LOCAL,api=API,bind="[::]",keep_stats=True,persistent_path=None,apple=False,adblock=True,trusted_roots=("/etc/mosdns/","/var/mosdns/")):
+    """Build JSON (valid YAML) for the original /etc/init.d/mosdns custom-config mode."""
+    P,S=e.plugin,e.step
+    def ds(tag,p):return P(tag,"domain_set",{"files":[str(p)]})
+    rules=Path(rules)
+    plugins=[]
+    for tag in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist"):
+        if tag=="adlist" and not adblock:continue
+        item=native_tags(original,tag,"domain_set")
+        if item:
+            files=item.get("args",{}).get("files")
+            if not isinstance(files,list) or not files or not all(isinstance(x,str) and x.startswith(trusted_roots) for x in files):
+                raise e.Blocked("原规则路径不受支持："+tag)
+            plugins.append(item)
+    if not any(p["tag"]=="geosite_cn" for p in plugins):raise e.Blocked("原版 geosite_cn 缺失")
+    if adblock and not any(p["tag"]=="adlist" for p in plugins):raise e.Blocked("原版广告规则未加载")
+    for tag in ("hosts","redirect"):
+        item=native_tags(original,tag,tag)
+        if item:plugins.append(item)
+    if keep_stats:
+        item=native_tags(original,"stats_collector","stats_collector")
+        if item:plugins.append(item)
+    for k in (*RULES,"ads","presets","private"):plugins.append(ds("tg22_"+k,rules/(k+".txt")))
+    cache={"size":opts["cache_size"],"lazy_cache_ttl":0}
+    if opts["persistent_cache"]:cache.update(dump_file=str(persistent_path or STATE/"domestic-cache.dump"),dump_interval=600)
+    plugins.extend([P("lazy_cache","cache",cache),
+        P("tg22_cn_upstream","forward",{"concurrent":2,"upstreams":copy.deepcopy(e.DOMESTIC)}),
+        P("tg22_nikki_upstream","forward",{"concurrent":1,"upstreams":[{"addr":"tcp://127.0.0.1:1053"}]}),
+        P("tg22_lan_upstream","forward",{"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{local}"}]})])
+    tags={p["tag"] for p in plugins}
+    common=[]
+    if "stats_collector" in tags:common.append(S("$stats_collector"))
+    common.append(S("reject 3","qname $tg22_block"))
+    if "blocklist" in tags:common.append(S("reject 3","qname $blocklist"))
+    allowed=["!qname $tg22_allow","!qname $tg22_presets"]
+    if "whitelist" in tags:allowed.append("!qname $whitelist")
+    for ads in ("adlist","tg22_ads"):
+        if ads in tags:common.append(S("reject 3",["qname $"+ads]+allowed))
+    if "hosts" in tags:common.extend([S("$hosts"),S("accept","has_resp")])
+    # Redirect rules change the qname; do not permit the replacement to evade ad rules.
+    if "redirect" in tags:
+        common.append(S("$redirect"))
+        common.append(S("reject 3","qname $tg22_block"))
+        if "blocklist" in tags:common.append(S("reject 3","qname $blocklist"))
+        for ads in ("adlist","tg22_ads"):
+            if ads in tags:common.append(S("reject 3",["qname $"+ads]+allowed))
+        common.append(S("accept","has_resp"))
+    common.extend([S("goto tg22_local","qname $tg22_private"),S("goto tg22_local","qtype 12")])
+    plugins.extend([
+        P("tg22_local","sequence",[S("$tg22_lan_upstream"),S("accept","has_resp"),S("reject 2")]),
+        P("tg22_cn","sequence",[S("$lazy_cache"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("reject 2")]),
+        P("tg22_uncached","sequence",[S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("reject 2")]),
+        P("tg22_foreign_path","sequence",[S("$tg22_nikki_upstream"),S("accept","has_resp"),S("reject 2")])])
+    uncached=[S("goto tg22_uncached","qname $ddnslist")] if "ddnslist" in tags else []
+    # Both main and DIRECT are terminal domestic-only. Do not cache fake-IP in native cache.
+    plugins.append(P("tg22_bypass","sequence",copy.deepcopy(common)+uncached+[S("goto tg22_cn")]))
+    route=copy.deepcopy(common)+uncached+[S("goto tg22_cn","qname $tg22_domestic")]
+    if "whitelist" in tags:route.append(S("goto tg22_cn","qname $whitelist"))
+    route.append(S("goto tg22_foreign_path","qname $tg22_foreign"))
+    if "greylist" in tags:route.append(S("goto tg22_foreign_path","qname $greylist"))
+    if apple and "geosite_apple" in tags:route.append(S("goto tg22_cn","qname $geosite_apple"))
+    route.extend([S("goto tg22_cn","qname $geosite_cn"),S("goto tg22_foreign_path")])
+    plugins.append(P("tg22_proxy","sequence",route))
+    for proto in ("udp","tcp"):
+        for label,port,entry in (("main",main,"tg22_bypass"),("proxy",proxy,"tg22_proxy")):
+            plugins.append(P(f"tg22_{label}_{proto}",proto+"_server",{"listen":f"{bind}:{port}","entry":entry}))
+        for family,addr in (("v4","127.0.0.1"),("v6","[::1]")):
+            plugins.append(P(f"tg22_direct_{family}_{proto}",proto+"_server",{"listen":f"{addr}:{direct}","entry":"tg22_bypass"}))
+    return {"log":copy.deepcopy(original.get("log",{"level":"warn"})),"api":{"http":f"127.0.0.1:{api}"},"plugins":plugins}
+
+def nft_text(kind,name):
+    return e.run(["nft","list",kind,"inet","nikki",name],required=False)
+
+def set_values(text,name):
+    if not re.search(r"\bset\s+"+re.escape(name)+r"\s*\{",text):raise e.Blocked("Nikki 生效集合缺失："+name)
+    match=re.search(r"elements\s*=\s*\{([^}]*)\}",text,re.S)
+    if not match:return set()
+    return {x.strip().strip('"').lower() for x in match[1].split(",") if x.strip()}
+
+def mac_acl():
+    """Supported v2.2 shape: enabled MAC allow rules, followed by one catch-all bypass."""
+    lan,_=legacy.acl_data()
+    if not lan or lan[-1]["proxy"]!="0" or any(lan[-1]["counts"].values()):raise e.Blocked("要求末尾为默认绕过设备规则")
+    macs=set()
+    for row in lan[:-1]:
+        if row["proxy"]!="1" or row["counts"]["ip"] or row["counts"]["ip6"] or not row["counts"]["mac"]:
+            raise e.Blocked("此预览仅支持 MAC 白名单 + 默认绕过")
+        for v in legacy.get("nikki."+row["section"]+".mac").split():
+            if not MAC.fullmatch(v):raise e.Blocked("MAC 格式无效")
+            macs.add(v.lower())
+    if not macs or len(macs)>1024:raise e.Blocked("MAC 白名单为空或超出上限")
+    return macs
+
+def live_chain_macs(text,mode):
+    """Read effective Nikki ACL, require exact restricted structure and final bypass."""
+    seen=set();fallback=False
+    for line in text.splitlines():
+        line=line.strip().split("#",1)[0].strip()
+        if not line or re.match(r"^(table |chain |[{}]$)",line):continue
+        # Nikki emits DNS exemption rules when ACL dns=1; effective DNS family set is verified empty.
+        if "@dns_hijack_nfproto" in line:
+            if "th dport 53" in line and line.endswith("return"):continue
+            raise e.Blocked("Nikki DNS 劫持规则结构异常")
+        if "@proxy_nfproto" not in line or fallback:raise e.Blocked("Nikki 生效规则结构不明")
+        if "ether saddr" not in line:
+            if re.fullmatch(r"meta nfproto @proxy_nfproto meta l4proto (?:tcp|\{\s*tcp,\s*udp\s*\}) counter(?: packets \d+ bytes \d+)? return",line):fallback=True;continue
+            raise e.Blocked("Nikki ACL 非预期 MAC 规则")
+        if mode=="redirect":ok=bool(re.search(r"\bredirect to :",line))
+        elif mode=="tproxy":ok=bool(re.search(r"\btproxy\b",line)) and line.endswith("accept")
+        else:ok="meta mark set" in line and line.endswith("accept")
+        if not ok:raise e.Blocked("Nikki MAC 生效规则不是代理白名单")
+        v=re.search(r"ether saddr\s+(\{[^}]+\}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2})",line,re.I)
+        if not v:raise e.Blocked("无法核验 Nikki MAC 集合")
+        a={x.strip().lower() for x in v[1].strip("{}").split(",")}
+        if not a or not all(MAC.fullmatch(x) for x in a):raise e.Blocked("无法核验 Nikki MAC 集合")
+        seen|=a
+    if not fallback or not seen:raise e.Blocked("Nikki 生效 ACL 缺少默认绕过或白名单")
+    return seen
+
+def classify():
+    if legacy.get("nikki.proxy.lan_proxy")!="1" or any(legacy.get(k)=="1" for k in (
+        "nikki.proxy.ipv4_dns_hijack","nikki.proxy.ipv6_dns_hijack","nikki.mixin.tun_dns_hijack")):
+        raise e.Blocked("Nikki LAN 代理未启用或已有 DNS 劫持")
+    macs=mac_acl()
+    interfaces=set_values(nft_text("set","lan_inbound_device"),"lan_inbound_device")
+    if not interfaces or len(interfaces)>32 or not all(IFACE.fullmatch(x) and x!="lo" for x in interfaces):raise e.Blocked("Nikki 入站接口异常")
+    # Confirm exact case-sensitive names against actual interface values.
+    raw=nft_text("set","lan_inbound_device")
+    match=re.search(r"elements\s*=\s*\{([^}]*)\}",raw,re.S)
+    interfaces={x.strip().strip('"') for x in match[1].split(",")}
+    fam=set_values(nft_text("set","proxy_nfproto"),"proxy_nfproto")
+    want={f for f in ("ipv4","ipv6") if legacy.get("nikki.proxy."+f+"_proxy")=="1"}
+    if fam!=want or "ipv4" not in fam:raise e.Blocked("Nikki 生效地址族与配置不一致")
+    dnsset=nft_text("set","dns_hijack_nfproto")
+    if dnsset and set_values(dnsset,"dns_hijack_nfproto"):raise e.Blocked("发现生效 DNS 劫持")
+    modes={legacy.get("nikki.proxy."+x+"_mode") for x in ("tcp","udp")}
+    if not modes or not modes<= {"redirect","tproxy","tun"}:raise e.Blocked("未知 Nikki 透明代理模式")
+    for mode in modes:
+        if live_chain_macs(nft_text("chain","lan_"+mode),mode)!=macs:raise e.Blocked("Nikki 已保存 MAC 与生效 ACL 不一致")
+    return {"macs":sorted(macs),"interfaces":sorted(interfaces),"families":sorted(fam)}
+
+def nft_batch(text):
+    try:
+        p=subprocess.run(["nft","-f","-"],input=text,text=True,capture_output=True,timeout=8)
+    except (OSError,subprocess.TimeoutExpired):raise e.Blocked("nft 分类更新失败")
+    if p.returncode:raise e.Blocked("nft 分类更新失败")
+
+def sync_sets(data=None):
+    # Update both sets atomically. Kernel expires every member if the coordinator stops.
+    lines=[f"flush set inet fw4 {s}" for s in (SET4,SET6)]
+    if data:
+        for family,tag in (("ipv4",SET4),("ipv6",SET6)):
+            if family not in data["families"]:continue
+            values=", ".join(f'"{i}" . {a} timeout 15s' for i in data["interfaces"] for a in data["macs"])
+            if values:lines.append(f"add element inet fw4 {tag} {{ {values} }}")
+    nft_batch("\n".join(lines)+"\n")
+
+def pause():
+    try:sync_sets()
+    except e.Blocked:pass
+
+def active(j=None):
+    j=read(JOURNAL,{}) if j is None else j
+    return j.get("state") in ("applying","trial","committed","rollback_failed","rolling_back")
+
+def preflight():
+    opts=settings()
+    result={"version":e.VERSION,"group":opts["group"],"groups":[],"blockers":[],"warnings":[]}
+    b=result["blockers"]
+    if active():b.append("已有联合配置事务，请先恢复或在运行状态修改规则");return result
+    try:
+        if legacy.active(legacy.latest()[1]):b.append("必须先回退 V2.1 旧接管事务")
+        if legacy.enabled(legacy.SERVICE):b.append("旧独立服务仍启用，请先恢复")
+        if not legacy.enabled("mosdns"):b.append("原版 MosDNS 未正常启用")
+        if m.config_changes():b.append("有未提交的 UCI 修改")
+        if legacy.get("dhcp.@dnsmasq[0].port")!="0" or legacy.get("mosdns.config.listen_port")!="53":
+            b.append("预览版要求原版 MosDNS 53 / dnsmasq DNS 端口 0")
+        if legacy.get("mosdns.config.configfile")!="/var/etc/mosdns.json":b.append("已有自定义 MosDNS 配置，不自动覆盖")
+        if legacy.get("mosdns.config.enabled")!="1" or legacy.get("mosdns.config.redirect")=="1" or legacy.get("mosdns.config.local_dns_redirect")=="1" or Path("/etc/mosdns/redirect.lock").exists():
+            b.append("MosDNS 原版接管/劫持状态不支持")
+        if legacy.get("dhcp.@dnsmasq[0].server") or legacy.get("dhcp.@dnsmasq[0].serversfile") or legacy.get("dhcp.@dnsmasq[1]"):
+            b.append("自定义 dnsmasq 上游或多实例不自动修改")
+        if legacy.get("nikki.config.core_only")!="0" or legacy.get("nikki.mixin.mixin_file_content")!="0":b.append("仅支持 Nikki 原生 UCI 混入")
+        if legacy.get("nikki.proxy.router_proxy")=="1" and legacy.get("nikki.proxy.bypass_china_mainland_ip")!="1":
+            b.append("路由器代理启用时要求大陆 IP 绕过")
+        if e.run(["nft","list","chain","inet","fw4","tdge22_dns_classify"],required=False):b.append("已有联合 DNS 分类链，先恢复")
+        fw=e.run(["nft","list","table","inet","fw4"],required=False)
+        if not fw:b.append("无法读取 OpenWrt fw4 规则")
+        elif any(re.search(r"\bdport\s+(?:53|5533)\b",line) and re.search(r"\b(?:redirect|dnat)\b",line) for line in fw.splitlines()):
+            b.append("fw4 已有 DNS NAT 重定向，先核对冲突")
+        if INCLUDE.exists() or any(x.startswith(PREFIX) for k in ("nameserver","nameserver_policy") for x in legacy.section_names(k)):
+            b.append("存在同名联合配置文件/节点，先恢复")
+        if m.guard_live() or any(Path(p).exists() for p in m.OLD_FILES+(m.GUARD,)):b.append("仍有旧 DNS 补丁，请迁移")
+        if legacy.listen_free((PROXY,DIRECT,LOCAL)):b.append("5533/5335/5354 有端口占用")
+        _,db,rom=m.native_db()
+        if not (m.matches(m.INIT,db.get(m.INIT)) or (m.INIT in rom and e.sha(m.INIT)==e.sha(rom[m.INIT]))):
+            b.append("无法核验原版 MosDNS 初始化脚本")
+        runtime=legacy.rt()
+        dns=runtime.get("dns") or {}
+        result["groups"]=legacy.groups(runtime)
+        if opts["group"] not in result["groups"]:b.append("选择的代理组不存在")
+        else:
+            v=legacy.group_report(runtime,opts["group"]);result["proxy_verification"]=v
+            if not v["ok"]:b.append(v["message"])
+        if dns.get("enable") is not True or dns.get("enhanced-mode")!="fake-ip" or dns.get("fake-ip-filter-mode","blacklist")!="blacklist":
+            b.append("仅支持已启用的 Nikki Fake-IP blacklist 模式")
+        if dns.get("listen","").rsplit(":",1)[-1]!="1053" or dns.get("proxy-server-nameserver-policy"):
+            b.append("Nikki 1053 或节点解析策略不兼容")
+        # Reject custom TUN DNS interception paths.
+        if (runtime.get("tun") or {}).get("dns-hijack"):b.append("生效 TUN DNS 劫持非空")
+        acl=classify();result["acl"]={"mac_count":len(acl["macs"]),"interfaces":len(acl["interfaces"]),"families":acl["families"]}
+        original=e.load(e.NATIVE)
+        if str((original.get("api") or {}).get("http","")).rsplit(":",1)[-1]!="9091":b.append("本预览要求原生统计 API 9091")
+        build_config(original,opts,STATE/"rules",apple=legacy.get("mosdns.config.apple_optimization")=="1",adblock=legacy.get("mosdns.config.adblock")=="1")
+        result["hashes"]=m.file_state(("/etc/config/dhcp","/etc/config/nikki","/etc/config/mosdns","/etc/config/firewall","/etc/config/network",str(CUSTOM),str(INCLUDE),str(e.NATIVE)))
+        result["settings_hash"]=m.canonical(opts)
+        result["routing_hash"]=legacy.runtime_fingerprint(runtime)
+    except (OSError,ValueError,TypeError,KeyError,e.Blocked) as ex:
+        b.append(str(ex) if isinstance(ex,e.Blocked) else "环境检查异常，未修改任何原生配置")
+    result["warnings"]=["只同步已核验 MAC/DNS 路径，不修改代理规则；其他 ACL 结构暂不支持。",
+                        "切换原生 MosDNS 自定义配置后，部分原版预设控件隐藏；通过 TGEEK 修改管理参数。",
+                        "必须实测两个设备、IPv6、内网名称、实际 WAN 出口。仅路由器本地 DNS 53 请求分类，不拦截应用 DoH/DoT。",
+                        "ACL 同步有最长 15 秒超时窗口；旧客户端 Fake-IP 缓存/NAT 会话可能需要刷新。",
+                        "应用时短暂重启原版 MosDNS、Nikki、dnsmasq，需局域网现场操作。"]
+    result["plan_id"]=m.canonical({k:v for k,v in result.items() if k!="proxy_verification"})
+    return result
+
+def dns_policy(suffixes):
+    # MosDNS is the one domestic/foreign classifier. A forced-foreign CN exception
+    # must not be overridden by a second geosite:cn DNS policy inside Nikki.
+    return {"+."+s:["udp://127.0.0.1:5354#DIRECT"] for s in suffixes}
+
+def read_key(key):
+    raw=e.run(["uci","-q","show",key],required=False)
+    if not raw:return None
+    _,sep,val=raw.partition("=")
+    if not sep:raise e.Blocked("无法读取 UCI DNS 参数")
+    return shlex.split(val,posix=True)
+
+def set_value(key,value,islist=False):
+    legacy.uci_del(key)
+    if value is None:return
+    if islist:
+        for v in value:legacy.uci_add(key,v)
+    else:
+        if len(value)!=1:raise e.Blocked("UCI 标量参数异常")
+        legacy.uci_set(key,value[0])
+
+def current_managed(j):
+    return {k:read_key(k) for k in j["keys"]}
+
+def prepare_uci(runtime,opts):
+    updates={}
+    for k,v in DH_FIELDS.items():updates["dhcp.@dnsmasq[0]."+k]=([v],False)
+    for k,v in MOS_FIELDS.items():updates["mosdns.config."+k]=([v],False)
+    for k,v in NIK_FIELDS.items():updates["nikki.mixin."+k]=([v],False)
+    filters=runtime["dns"].get("fake-ip-filter") or []
+    if not isinstance(filters,list) or not all(isinstance(x,str) for x in filters):raise e.Blocked("原 Fake-IP 过滤格式无效")
+    suffixes=legacy.local_suffixes()
+    filters=list(dict.fromkeys(filters+["geosite:cn"]+["+."+s for s in suffixes]))
+    updates["nikki.mixin.fake_ip_filters"]=(filters,True)
+    for kind in ("nameserver","nameserver_policy"):
+        for sec in legacy.section_names(kind):updates["nikki."+sec+".enabled"]=(["0"],False)
+    new={}
+    for tag,typ,v in (("bootstrap","default-nameserver",legacy.DEFAULT_DNS),
+                      ("nodes","proxy-server-nameserver",legacy.BOOTSTRAP),
+                      ("direct","direct-nameserver",["udp://127.0.0.1:5335#DIRECT"]),
+                      ("foreign","nameserver",legacy.foreign_servers(opts["group"]))):
+        new["nikki."+PREFIX+tag]={"type":"nameserver","fields":{"enabled":(["1"],False),"type":([typ],False),"nameserver":(v,True)}}
+    for i,(k,v) in enumerate(dns_policy(suffixes).items()):
+        new["nikki."+PREFIX+"policy"+str(i)]={"type":"nameserver_policy","fields":{"enabled":(["1"],False),"matcher":([k],False),"nameserver":(v,True)}}
+    return updates,new
+
+def set_new_sections(new):
+    for section,row in new.items():
+        legacy.uci_set(section,row["type"])
+        for k,(v,islist) in row["fields"].items():set_value(section+"."+k,v,islist)
+
+def section_values(new):
+    result={}
+    for section,row in new.items():
+        result[section]=read_key(section)
+        for k in row["fields"]:result[section+"."+k]=read_key(section+"."+k)
+    return result
+
+def verify_dns(runtime,opts,suffixes):
+    dns=runtime.get("dns") or {}
+    expected={"nameserver":legacy.foreign_servers(opts["group"]),
+              "direct-nameserver":["udp://127.0.0.1:5335#DIRECT"],
+              "default-nameserver":legacy.DEFAULT_DNS,"proxy-server-nameserver":legacy.BOOTSTRAP,
+              "nameserver-policy":dns_policy(suffixes)}
+    if any(dns.get(k)!=v for k,v in expected.items()) or dns.get("fallback") or dns.get("proxy-server-nameserver-policy"):
+        raise e.Blocked("Nikki 生效 DNS 配置不匹配")
+    if dns.get("direct-nameserver-follow-policy") is not False or dns.get("respect-rules") is not True or dns.get("enhanced-mode")!="fake-ip":
+        raise e.Blocked("Nikki DIRECT / Fake-IP 设置不匹配")
+    if (runtime.get("tun") or {}).get("dns-hijack"):raise e.Blocked("Nikki TUN DNS 劫持冲突")
+    if dns.get("listen","").rsplit(":",1)[-1]!="1053":raise e.Blocked("Nikki 监听端口变化")
+    if "geosite:cn" not in (dns.get("fake-ip-filter") or []):raise e.Blocked("Nikki Fake-IP 过滤不匹配")
+
+def fw_reload():
+    e.run(["fw4","check"],seconds=30)
+    legacy.svc("firewall","reload")
+
+def health():
+    for port in (MAIN,DIRECT,PROXY):
+        for _ in range(5):
+            try:
+                if legacy.query_ok(port,"127.0.0.1","www.baidu.com"):break
+            except (e.Blocked,OSError):pass
+            time.sleep(1)
+        else:raise e.Blocked("原生 MosDNS 国内 DNS 健康检查失败："+str(port))
+    if not legacy.query_ok(PROXY,"127.0.0.1","www.google.com",real=False):
+        raise e.Blocked("Nikki 国外 DNS 转发未通过")
+    name="tgeek-local-probe."+str(legacy.get("dhcp.@dnsmasq[0].domain") or "lan")
+    if e.query(LOCAL,"127.0.0.1",name)!=e.query(MAIN,"127.0.0.1",name):
+        raise e.Blocked("局域网名称转发未通过")
+
+def backup(plan,updates,new):
+    private(STATE);private(BACKUPS)
+    d=Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S")+"-",dir=BACKUPS))
+    paths=("/etc/config/dhcp","/etc/config/mosdns","/etc/config/nikki",str(CUSTOM),str(INCLUDE))
+    manifest={}
+    for f in paths:
+        p=Path(f)
+        if p.is_symlink():raise e.Blocked("拒绝备份符号链接")
+        if p.exists():
+            dest=d/"files"/f.lstrip("/");dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,dest)
+            manifest[f]={"sha256":e.sha(dest),"uid":p.stat().st_uid,"gid":p.stat().st_gid,"mode":p.stat().st_mode&0o7777}
+        else:manifest[f]=None
+    e.run(["sysupgrade","-b",str(d/"system-config.tar.gz")],seconds=150)
+    if not (d/"system-config.tar.gz").is_file() or not (d/"system-config.tar.gz").stat().st_size:raise e.Blocked("完整系统备份失败")
+    j={"state":"applying","backup":str(d),"created":int(time.time()),"deadline":int(time.time())+600,
+       "manifest":manifest,"keys":{k:{"before":read_key(k),"desired":v,"list":l} for k,(v,l) in updates.items()},
+       "new":new,"files_after":{},"plan":plan,"suffixes":legacy.local_suffixes(),"error":None,"rollback_errors":[]}
+    save(JOURNAL,j);save(d/"journal.initial.json",j);return j
+
+def journal(j):
+    save(JOURNAL,j)
+    d=Path(j["backup"])
+    if d.parent==BACKUPS and d.is_dir():save(d/"journal.latest.json",j)
+
+def restore(j,partial=False):
+    # Native service remains enabled; only the coordinator's own files and DNS keys revert.
+    pause()
+    d=Path(j["backup"])
+    if d.parent!=BACKUPS or not d.is_dir() or d.is_symlink():raise e.Blocked("联合配置备份目录无效")
+    for f,entry in j["manifest"].items():
+        if entry and e.sha(d/"files"/f.lstrip("/"))!=entry["sha256"]:raise e.Blocked("备份摘要不匹配")
+    # No overwriting device ACL, proxy groups or later edits. Only restore owned keys.
+    if not partial:
+        if m.config_changes():
+            j["error"]="存在未提交 UCI 修改；已暂停 DNS 分类";journal(j);raise e.Blocked(j["error"])
+        cur=current_managed(j)
+        for k,row in j["keys"].items():
+            if cur[k] not in (row["before"],row["desired"]):
+                j["error"]="管理的 DNS 字段被修改："+k+"；已暂停分类";journal(j);raise e.Blocked(j["error"])
+        for f in OWNED_PATHS:
+            if e.sha(f)!=j["files_after"].get(str(f)):
+                if e.sha(f)!=(j["manifest"][str(f)] or {}).get("sha256"):
+                    j["error"]="管理文件被修改："+str(f);journal(j);raise e.Blocked(j["error"])
+        cur=section_values(j["new"])
+        expected=j.get("new_after",{})
+        if any(v is not None and v!=expected.get(k) for k,v in cur.items()):
+            j["error"]="管理的 Nikki DNS 节点被修改，已暂停分类";journal(j);raise e.Blocked(j["error"])
+    j["state"]="rolling_back";j["rollback_errors"]=[];journal(j)
+    errors=[]
+    def attempt(label,fn):
+        try:fn()
+        except (e.Blocked,OSError,ValueError) as ex:errors.append(label+": "+(str(ex) if isinstance(ex,e.Blocked) else type(ex).__name__))
+    # Restore precise fields; no full Nikki/dhcp overwrite during rollback.
+    def revert_fields():
+        for k,row in j["keys"].items():set_value(k,row["before"],row["list"])
+        for sec in j["new"]:legacy.uci_del(sec)
+        for c in ("dhcp","mosdns","nikki"):e.run(["uci","commit",c])
+    attempt("恢复原生 DNS 参数",revert_fields)
+    for p in OWNED_PATHS:attempt("恢复 "+str(p),lambda p=p:m.restore_one(d,str(p),j["manifest"][str(p)]))
+    attempt("恢复原版 dnsmasq",lambda:legacy.svc("dnsmasq","restart"))
+    attempt("恢复原版 MosDNS",lambda:legacy.svc("mosdns","restart"))
+    attempt("恢复 Nikki",lambda:legacy.svc("nikki","restart"))
+    attempt("恢复防火墙",fw_reload)
+    # Validate local DNS, not foreign availability on bypass-only networks.
+    def basic():
+        if not legacy.query_ok(53,"127.0.0.1","www.baidu.com"):raise e.Blocked("原版 53 DNS 未通过")
+    attempt("恢复验收",basic)
+    j["rollback_errors"]=errors;j["state"]="rollback_failed" if errors else "rolled_back"
+    if not errors:j["error"]=None
+    journal(j)
+    if not errors:
+        attempt("停用协调器开机启动",lambda:legacy.svc(legacy.SERVICE,"disable"))
+        # Avoid self-stop when invoked from the monitor; it will exit on state.
+    if errors:raise e.Blocked("回退未完整完成；配置分类已暂停，请现场检查备份")
+
+def apply():
+    plan=read(PLAN,{})
+    fresh=preflight()
+    if fresh["blockers"] or plan.get("plan_id")!=fresh.get("plan_id"):
+        save(PLAN,fresh);raise e.Blocked("预检有阻断项或环境变化，请重新确认")
+    opts=settings();runtime=legacy.rt()
+    original=e.load(e.NATIVE)
+    updates,new=prepare_uci(runtime,opts)
+    j=backup(fresh,updates,new)
+    try:
+        private(STATE);write_rules(opts)
+        cfg=build_config(original,opts,STATE/"rules",apple=legacy.get("mosdns.config.apple_optimization")=="1",adblock=legacy.get("mosdns.config.adblock")=="1")
+        # Keep original config for regeneration and native rule source references.
+        save(STATE/"native-base.json",original)
+        write(CUSTOM,json.dumps(cfg,ensure_ascii=False,indent=2)+"\n")
+        write(INCLUDE,FW_TEXT,0o644);fw_reload()
+        # Ensure coordinator is enabled before any native service configuration changes.
+        legacy.svc(legacy.SERVICE,"enable")
+        legacy.svc(legacy.SERVICE,"start")
+        for k,(v,l) in updates.items():set_value(k,v,l)
+        set_new_sections(new)
+        for c in ("dhcp","mosdns","nikki"):e.run(["uci","commit",c])
+        legacy.svc("dnsmasq","restart")
+        # Native MosDNS init/procd is retained. No independent core is spawned.
+        legacy.svc("mosdns","restart")
+        legacy.svc("nikki","restart")
+        for _ in range(15):
+            try:
+                r=legacy.rt();verify_dns(r,opts,j["suffixes"])
+                if legacy.runtime_fingerprint(r)!=fresh["routing_hash"]:raise e.Blocked("Nikki 流量规则改变")
+                acl=classify()
+                if not legacy.group_ok(r,opts["group"]):raise e.Blocked("国外代理组出口未核验")
+                break
+            except (e.Blocked,OSError,ValueError):time.sleep(2)
+        else:raise e.Blocked("Nikki 生效 DNS 或 ACL 未通过核验")
+        health()
+        j["files_after"]={str(p):e.sha(p) for p in OWNED_PATHS}
+        j["new_after"]=section_values(new)
+        j["state"]="trial";j["deadline"]=int(time.time())+300;journal(j)
+        sync_sets(acl)
+    except (Exception,KeyboardInterrupt) as ex:
+        j["error"]=str(ex) if isinstance(ex,e.Blocked) else type(ex).__name__;journal(j)
+        # Exception before full post-state can only restore our original managed fields.
+        restore(j,partial=True)
+        raise e.Blocked("联合配置未通过，已恢复原版服务")
+
+def verify_active(j,opts):
+    if j.get("state") not in ("trial","committed"):raise e.Blocked("未启用联合配置")
+    if any(e.sha(p)!=j["files_after"].get(str(p)) for p in OWNED_PATHS):raise e.Blocked("联合配置文件发生变化")
+    for k,row in j["keys"].items():
+        if read_key(k)!=row["desired"]:raise e.Blocked("DNS 配置发生变化："+k)
+    if section_values(j["new"])!=j["new_after"]:raise e.Blocked("Nikki DNS 节点配置发生变化")
+    verify_dns(legacy.rt(),opts,j["suffixes"])
+    if e.run(["uci","changes","nikki"],required=False):raise e.Blocked("Nikki 存在未提交修改")
+    return classify()
+
+def confirm(j):
+    if j.get("state")!="trial" or int(time.time())>=j["deadline"]:raise e.Blocked("没有有效的试运行，请安全恢复")
+    opts=settings();acl=verify_active(j,opts)
+    if not legacy.group_ok(legacy.rt(),opts["group"]):raise e.Blocked("代理出口核验失败")
+    health()
+    if int(time.time())>=j["deadline"]:raise e.Blocked("确认超时")
+    sync_sets(acl);j["state"]="committed";j["error"]=None;journal(j)
+
+def download(url):
+    url=validate_url(url);u=urllib.parse.urlsplit(url)
+    if not shutil.which("curl"):raise e.Blocked("订阅更新需 curl")
+    try:addresses={a[4][0] for a in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)}
+    except OSError:raise e.Blocked("订阅域名解析失败")
+    good=[]
+    for addr in addresses:
+        ip=ipaddress.ip_address(addr)
+        if not ip.is_global or ip.is_multicast or getattr(ip,"ipv4_mapped",None):raise e.Blocked("拒绝订阅非公网地址")
+        good.append(ip)
+    if not good:raise e.Blocked("订阅没有公网地址")
+    ip=sorted(good,key=lambda a:(a.version,str(a)))[0]
+    dial=str(ip) if ip.version==4 else "["+str(ip)+"]"
+    with tempfile.TemporaryDirectory(prefix="tgeek-ad-") as td:
+        p=Path(td)/"source"
+        e.run(["curl","-fSs","--noproxy","*","--proto","=https","--max-redirs","0","--connect-timeout","10",
+               "--max-time","30","--max-filesize","3000000","--resolve",f"{u.hostname}:443:{dial}","-o",str(p),"--",url],seconds=35)
+        if p.stat().st_size>3_000_000:raise e.Blocked("订阅过大")
+        return canonical_domains(p.read_text(encoding="utf-8-sig"),ads=True)
+
+def refresh_ads(opts):
+    sources=([AWA] if opts["awa"] else [])+opts["subscriptions"]
+    items=set();counts=[]
+    for url in sources:
+        rows=download(url)
+        if len(rows)<10:raise e.Blocked("订阅规则过少，保留上一版本")
+        items.update(rows);counts.append(len(rows))
+        if len(items)>50000:raise e.Blocked("合并规则超过 50000 条")
+    return sorted(items),counts
+
+def restart_rules(j):
+    if not active(j):return
+    if j["state"]!="committed":raise e.Blocked("试运行中不修改规则，请先确认")
+    pause()
+    legacy.svc("mosdns","restart");health()
+
+def update_ads():
+    private(STATE);opts=settings();d=rule_dir();p=d/"ads.txt"
+    j=read(JOURNAL,{})
+    if active(j) and j["state"]!="committed":raise e.Blocked("试运行/回退中不更新规则")
+    last=read(UPDATE,{})
+    old=p.read_text() if p.is_file() else SENTINEL+"\n"
+    try:
+        rows,counts=refresh_ads(opts)
+        old_count=len([s for s in old.splitlines() if s and s!=SENTINEL])
+        if rows and old_count>=100 and len(rows)<old_count//2 and last.get("source_count")==len(counts):
+            raise e.Blocked("规则数量异常减少，保留上一版本")
+        write(p,"\n".join(rows or [SENTINEL])+"\n")
+        try:restart_rules(j)
+        except (e.Blocked,OSError):
+            write(p,old)
+            if active(j):legacy.svc("mosdns","restart")
+            raise
+        for i in (2,1):
+            src=d/f"ads.previous.{i}"
+            if src.is_file():write(d/f"ads.previous.{i+1}",src.read_text())
+        write(d/"ads.previous.1",old)
+        report={"ok":True,"updated":int(time.time()),"count":len(rows),"source_count":len(counts),"counts":counts}
+    except (e.Blocked,OSError,ValueError,UnicodeError) as ex:
+        report=dict(last,ok=False,error=str(ex) if isinstance(ex,e.Blocked) else "订阅下载或规则校验失败",attempted=int(time.time()))
+    save(UPDATE,report)
+    if not report["ok"]:raise e.Blocked(report["error"])
+    return report
+
+def rollback_ads():
+    d=rule_dir();p=d/"ads.txt";prior=d/"ads.previous.1"
+    if not prior.is_file():raise e.Blocked("没有上一版广告规则")
+    j=read(JOURNAL,{})
+    if active(j) and j["state"]!="committed":raise e.Blocked("试运行/回退中不修改广告规则")
+    old=p.read_text();previous=prior.read_text()
+    canonical_domains(previous,ads=True,limit=50000)
+    write(p,previous)
+    try:restart_rules(j)
+    except (e.Blocked,OSError):
+        write(p,old)
+        if active(j):legacy.svc("mosdns","restart")
+        raise
+    write(prior,old);save(UPDATE,{"ok":True,"updated":int(time.time()),"count":len([x for x in previous.splitlines() if x!=SENTINEL])})
+
+def save_settings(obj):
+    private(STATE)
+    old=settings();new=settings(obj);j=read(JOURNAL,{})
+    if active(j):
+        if j["state"]!="committed":raise e.Blocked("试运行或回退中不能调整配置")
+        if any(old[k]!=new[k] for k in ("group","cache_size","persistent_cache")):
+            raise e.Blocked("调整代理组/缓存参数需先安全恢复，再应用联合配置")
+        verify_active(j,old)
+    write_rules(new)
+    try:
+        if old["rules"]!=new["rules"]:restart_rules(j)
+        save(CONFIG,new)
+    except (OSError,e.Blocked):
+        write_rules(old)
+        if active(j):legacy.svc("mosdns","restart")
+        raise
+    if PLAN.exists():PLAN.unlink()
+    return status()
+
+def metrics():
+    try:
+        op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with op.open("http://127.0.0.1:9091/metrics",timeout=1) as r:s=r.read(1_000_000).decode()
+        hits=sum(float(x) for x in re.findall(r"(?m)^[A-Za-z_:]*cache_hit_total(?:\{[^\n]*\})?\s+([0-9.eE+-]+)",s))
+        queries=sum(float(x) for x in re.findall(r"(?m)^[A-Za-z_:]*cache_query_total(?:\{[^\n]*\})?\s+([0-9.eE+-]+)",s))
+        return {"cache_hits":hits,"cache_queries":queries or None,"hit_rate":round(hits/queries*100,2) if queries and hits<=queries else None}
+    except (OSError,ValueError):return {}
+
+def status():
+    opts=settings();j=read(JOURNAL,{})
+    state=j.get("state","inactive")
+    sync=read(SYNC,{})
+    try:native=legacy.active(legacy.latest()[1])
+    except (e.Blocked,OSError):native=True
+    result={"version":e.VERSION,"state":state,"active":state in ("trial","committed"),
+            "old_production_active":native,"group":opts["group"],"settings":opts,"backup":j.get("backup"),
+            "error":j.get("error") if state!="rolled_back" else None,"rollback_errors":j.get("rollback_errors",[]),
+            "trial_until":j.get("deadline") if state=="trial" else None,"sync":sync,"ad_update":read(UPDATE,{}),
+            "native_mosdns":e.run(["/etc/init.d/mosdns","status"],required=False)}
+    # Avoid stale success after a monitor failure/window.
+    if time.time()-sync.get("at",0)>15:result["sync"]={"ok":False,"reason":"分类未同步或超时"}
+    if result["active"]:result["metrics"]=metrics()
+    return result
+
+def monitor():
+    """Only a coordinator. The original service owns all DNS sockets."""
+    last_group=0;group_ok=False;last_update_date=None
+    while True:
+        try:
+            j=read(JOURNAL,{})
+            if j.get("state") in ("rolled_back","inactive","rollback_failed","rolling_back",None):
+                pause();return
+            if j["state"]=="applying":
+                if time.time()>=j["deadline"]:
+                    with e.locked():
+                        cur=read(JOURNAL,{})
+                        if cur.get("state")=="applying":restore(cur,partial=True)
+                    return
+                time.sleep(2);continue
+            if j["state"]=="trial" and time.time()>=j["deadline"]:
+                pause()
+                with e.locked():
+                    cur=read(JOURNAL,{})
+                    if cur.get("state")=="trial":restore(cur)
+                return
+            with e.locked():
+                j=read(JOURNAL,{})
+                opts=settings()
+                acl=verify_active(j,opts)
+                if time.monotonic()-last_group>20:
+                    group_ok=legacy.group_ok(legacy.rt(),opts["group"]);last_group=time.monotonic()
+                if not group_ok:raise e.Blocked("未能核验有效国外 DNS 代理组")
+                sync_sets(acl)
+                save(SYNC,{"ok":True,"at":int(time.time()),"mac_count":len(acl["macs"]),"families":acl["families"],"interfaces":len(acl["interfaces"])})
+            today=time.strftime("%Y-%m-%d")
+            if j["state"]=="committed" and opts["auto_update"] and (opts["awa"] or opts["subscriptions"]) and time.strftime("%H:%M")>="04:30" and today!=last_update_date:
+                ad=read(UPDATE,{})
+                last_update_date=today
+                if time.strftime("%Y-%m-%d",time.localtime(max(ad.get("updated",0),ad.get("attempted",0))))!=today:
+                    try:
+                        with e.locked():update_ads()
+                    except e.Blocked:pass
+        except (OSError,ValueError,KeyError,TypeError,e.Blocked) as ex:
+            pause()
+            try:save(SYNC,{"ok":False,"at":int(time.time()),"reason":str(ex) if isinstance(ex,e.Blocked) else "配置协调失败"})
+            except OSError:pass
+        time.sleep(3)
+
+def main(action,payload=None):
+    if action=="status":return status()
+    if action=="monitor":monitor();return {}
+    if action=="boot-recover":
+        with e.locked():
+            j=read(JOURNAL,{})
+            if j.get("state") in ("applying","trial","rolling_back"):
+                restore(j,partial=j["state"]=="applying")
+        return {}
+    with e.locked():
+        private(STATE)
+        if action=="check":
+            result=preflight();save(PLAN,result);return result
+        if action=="apply":apply()
+        elif action=="confirm":confirm(read(JOURNAL,{}))
+        elif action=="stop":
+            j=read(JOURNAL,{})
+            if not active(j):raise e.Blocked("没有活动联合配置")
+            restore(j,partial=False)
+        elif action=="settings":return save_settings(payload)
+        elif action=="update":return update_ads()
+        elif action=="ads-rollback":rollback_ads()
+        else:raise e.Blocked("未知联合配置操作")
+        return status()

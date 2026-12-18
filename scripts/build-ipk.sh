@@ -15,23 +15,23 @@ size="$(wc -c < "$t/data.tar")"
 gzip -n -c "$t/data.tar" > "$t/data.tar.gz"
 cat > "$t/control/control" <<EOF
 Package: tgeek-dns-engine
-Version: 2.1.0-r5
+Version: 2.2.0-r1
 Architecture: all
 Maintainer: TGEEK
 Section: net
 Priority: optional
 Depends: python3, bind-dig, luci-base, rpcd
 Installed-Size: $size
-Description: TGEEK DNS Engine V2.1 isolation preview, no production activation
+Description: TGEEK DNS Engine V2.2 native configuration coordinator
 EOF
 tar --format=gnu --owner=0 --group=0 --numeric-owner -C "$t/control" -cf "$t/control.tar" .
 gzip -n -c "$t/control.tar" > "$t/control.tar.gz"
 printf '2.0\n' > "$t/debian-binary"
-pkg="$out/tgeek-dns-engine_2.1.0-r5_all.ipk"
+pkg="$out/tgeek-dns-engine_2.2.0-r1_all.ipk"
 tar --format=gnu --owner=0 --group=0 --numeric-owner -C "$t" -cf "$t/package.tar" ./debian-binary ./data.tar.gz ./control.tar.gz
 gzip -n -c "$t/package.tar" > "$pkg"
 tar -tzf "$pkg"
-tar -xOzf "$pkg" ./control.tar.gz | tar -xzO ./control | grep -Fx 'Version: 2.1.0-r5'
+tar -xOzf "$pkg" ./control.tar.gz | tar -xzO ./control | grep -Fx 'Version: 2.2.0-r1'
 tar -xOzf "$pkg" ./data.tar.gz | tar -tz | grep -Fx './usr/bin/tgeek-dns'
 tar -xOzf "$pkg" ./data.tar.gz | tar -tz | grep -Fx './usr/libexec/rpcd/tgeek-dns'
 tar -xOzf "$pkg" ./data.tar.gz | tar -tz | grep -Fx './www/luci-static/resources/view/tgeek-dns/overview.js'

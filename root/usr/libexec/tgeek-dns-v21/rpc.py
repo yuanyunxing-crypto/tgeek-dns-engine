@@ -12,13 +12,15 @@ import time
 
 import engine as e
 import production as prod
+import native
 
 BASE=e.BASE
 JOB=BASE/"luci-job.json"
-METHODS={"status":{}, "start":{"action":"", "confirm":True, "group":""}}
+METHODS={"status":{}, "start":{"action":"", "confirm":True, "group":"","settings":""}}
 COMMANDS={"scan":["migrate","--dry-run"],"apply":["migrate","--apply"],
-          "rollback":["migrate","--rollback"],"test":["test"],"check":["check"], "prod-check":["production-check"],"prod-start":["production-start"],
-          "prod-confirm":["production-confirm"],"prod-stop":["production-stop"],"prod-group":["production-group"]}
+          "rollback":["migrate","--rollback"], "legacy-stop":["production-stop"],"native-check":["integration-check"],"native-apply":["integration-apply"],
+          "native-confirm":["integration-confirm"],"native-stop":["integration-stop"],"native-update":["integration-update"],
+          "native-ads-rollback":["integration-ads-rollback"],"native-settings":["integration-settings"]}
 
 def emit(data):
     print(json.dumps(data,ensure_ascii=False,separators=(",",":")))
@@ -68,24 +70,31 @@ def status():
     r=get(BASE/"migration-result.json")
     t=get(BASE/"test-result.json")
     c=get(BASE/"luci-check.json")
-    production=prod.status()
-    pp=get(BASE/"production-plan.json")
+    integration=native.status()
+    pp=get(BASE/"native-plan.json")
     if isinstance(pp,dict):
-        pp={k:pp.get(k) for k in ("group","groups","blockers","warnings","actions","acl","ipv6_hijack","plan_id","proxy_verification")}
-    return {"version":e.VERSION,"mode":"dual-path" if production["active"] else "preview-only","production_active":production["active"],"production":production,"production_plan":pp,"production_result":get(BASE/"production-result.json"),"job":j,
+        pp={k:pp.get(k) for k in ("group","groups","blockers","warnings","acl","plan_id","proxy_verification")}
+    return {"version":e.VERSION,"integration":integration,"integration_plan":pp,"integration_result":get(BASE/"native-result.json"),"job":j,
             "plan":p,"migration":r,"test":t,"check":c}
 
 def start(arg):
     action=arg.get("action")
     if action not in COMMANDS:return {"ok":False,"message":"未知操作"}
-    if action in ("apply","rollback","prod-start","prod-confirm","prod-stop","prod-group") and arg.get("confirm") is not True:
+    if action not in ("scan","native-check") and arg.get("confirm") is not True:
         return {"ok":False,"message":"需明确确认操作"}
-    group=arg.get("group")
-    if action=="prod-group" and not prod.group_valid(group):return {"ok":False,"message":"代理组名称无效"}
+    if action in ("scan","apply","rollback") and native.active():
+        return {"ok":False,"message":"先停止联合配置"}
+    payload=None
+    if action=="native-settings":
+        raw=arg.get("settings","")
+        if not isinstance(raw,str) or len(raw)>262144:return {"ok":False,"message":"配置过大"}
+        payload=native.settings(json.loads(raw))
     with launch_lock():
         if job_state().get("state")=="running":return {"ok":False,"message":"已有后台任务运行"}
         job={"id":secrets.token_hex(12),"action":action,"state":"running","started":int(time.time())}
-        if action=="prod-group":job["group"]=group
+        if action=="native-settings":
+            payload_file=BASE/("settings-"+job["id"]+".json")
+            e.atomic_json(payload_file,payload)
         # Lock parent holds until PID recorded; worker first acquires same lock.
         e.atomic_json(JOB,job)
         cmd=["/usr/bin/python3",str(Path(__file__).resolve()),"worker",job["id"],action]
@@ -104,15 +113,23 @@ def worker(job_id,action):
     # Do not impose a timeout on migration: killing the transaction mid-rollback is unsafe.
     try:
         cmd=["/usr/bin/tgeek-dns"]+COMMANDS[action]
-        if action=="prod-group":cmd+=["--group",j["group"]]
-        p=subprocess.run(cmd,capture_output=True,text=True)
-        if action.startswith("prod-") and p.returncode:
-            # CLI errors are controlled messages, not raw UCI or YAML output.
-            # Report only whether the user should rerun preflight or check transaction state.
-            e.atomic_json(BASE/"production-result.json",{"ok":False,"action":action,
-                          "message":"操作未通过，请查看预检/事务状态，或从 SSH 执行对应命令。"})
-        elif action.startswith("prod-"):
-            e.atomic_json(BASE/"production-result.json",{"ok":True,"action":action})
+        payload_file=None
+        if action=="native-settings":
+            payload_file=BASE/("settings-"+job_id+".json")
+            cmd+=["--settings-file",str(payload_file)]
+        try:p=subprocess.run(cmd,capture_output=True,text=True)
+        finally:
+            if payload_file:payload_file.unlink(missing_ok=True)
+        if action.startswith("native-") or action=="legacy-stop":
+            result={"ok":p.returncode==0,"action":action}
+            if p.returncode:
+                # Native CLI emits controlled failures and no raw configuration.
+                try:
+                    v=json.loads(p.stdout)
+                    msg=v.get("error") or ("；".join(v.get("blockers",[])) if v.get("blockers") else None)
+                    result["message"]=(str(msg)[:1000] if msg else "操作未通过；检查预检或 SSH 输出")
+                except (OSError,ValueError,TypeError):result["message"]="操作未通过；检查预检或 SSH 输出"
+            e.atomic_json(BASE/"native-result.json",result)
         if action=="check":
             try:
                 v=json.loads(p.stdout);e.atomic_json(BASE/"luci-check.json",v)
@@ -136,7 +153,7 @@ def main():
         if len(sys.argv)==3 and sys.argv[1]=="call":
             if sys.argv[2]=="status":emit(status());return 0
             if sys.argv[2]=="start":
-                arg=json.loads(sys.stdin.read(16384) or "{}")
+                arg=json.loads(sys.stdin.read(300000) or "{}")
                 if not isinstance(arg,dict):raise ValueError
                 emit(start(arg));return 0
         emit({"ok":False,"message":"unsupported RPC method"})
