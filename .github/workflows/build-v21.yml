@@ -1,8 +1,8 @@
-name: Build and publish TGEEK DNS Engine V2.2 Preview 3
+name: Build and publish TGEEK DNS Engine V2.2 Preview 4
 on:
   workflow_dispatch:
   push:
-    branches: ['release/v2.2.0-preview.3']
+    branches: ['release/v2.2.0-preview.4']
 concurrency:
   group: dns-preview-${{ github.ref }}
   cancel-in-progress: true
@@ -60,7 +60,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/smoke_tun_mixin.py
       - name: Isolated nftables syntax and timeout smoke
         run: |
-          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=root/usr/libexec/tgeek-dns-v21 python3 -c 'import native; print("table inet fw4 {\n"+native.FW_TEXT+"}")' > "$RUNNER_TEMP/tdge22.nft"
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=root/usr/libexec/tgeek-dns-v21 python3 -c 'import native; print("table inet fw4 {\n"+native.firewall_text(["br-lan"])+"}")' > "$RUNNER_TEMP/tdge22.nft"
           sudo unshare --net sh -c '
             set -e
             nft -f "$1"
@@ -69,6 +69,8 @@ jobs:
             sleep 3
             if nft list set inet fw4 tdge22_v4 | grep -q 00:e0:4c:68:00:d4; then exit 1; fi
           ' sh "$RUNNER_TEMP/tdge22.nft"
+      - name: Strict leak guard packet regression (isolated netns)
+        run: sudo unshare --net python3 tests/smoke_leak_guard.py --isolated-netns
       - name: Reproduce V2.2 r2 real nft residue cleanup
         run: sudo unshare --net python3 tests/smoke_fw_cleanup.py --isolated-netns
   packages:
@@ -101,29 +103,29 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" dist
       - name: Source and checksums
         run: |
-          git archive --format=tar.gz --prefix=tgeek-dns-engine-2.2.0-r3/ HEAD > dist/TGEEK-DNS-Engine-2.2.0-r3-source.tar.gz
+          git archive --format=tar.gz --prefix=tgeek-dns-engine-2.2.0-r4/ HEAD > dist/TGEEK-DNS-Engine-2.2.0-r4-source.tar.gz
           cd dist
           sha256sum *.apk *.ipk *.tar.gz *.txt > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: tgeek-dns-engine-2.2.0-r3
+          name: tgeek-dns-engine-2.2.0-r4
           path: dist/
           if-no-files-found: error
           retention-days: 30
   publish:
     needs: [runtime-smoke, packages]
-    if: github.ref == 'refs/heads/release/v2.2.0-preview.3'
+    if: github.ref == 'refs/heads/release/v2.2.0-preview.4'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: release/v2.2.0-preview.3
+          ref: release/v2.2.0-preview.4
       - uses: actions/download-artifact@v4
         with:
-          name: tgeek-dns-engine-2.2.0-r3
+          name: tgeek-dns-engine-2.2.0-r4
           path: dist
       - name: Publish verified packages to raw online directory
         env:
@@ -132,11 +134,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "Superseded build; not publishing"; exit 1; }
           (cd dist && sha256sum -c SHA256SUMS)
-          if gh release view v2.2.0-preview.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
-          base=release/v2.2.0-preview.3
+          if gh release view v2.2.0-preview.4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
+          base=release/v2.2.0-preview.4
           mkdir -p "$base"/{apk,ipk}
-          apk=tgeek-dns-engine-2.2.0-r3-unsigned.apk
-          ipk=tgeek-dns-engine_2.2.0-r3_all.ipk
+          apk=tgeek-dns-engine-2.2.0-r4-unsigned.apk
+          ipk=tgeek-dns-engine_2.2.0-r4_all.ipk
           cp "dist/$apk" "$base/apk/"
           cp "dist/$ipk" "$base/ipk/"
           grep -F "  $apk" dist/SHA256SUMS > "$base/apk/SHA256SUMS"
@@ -152,8 +154,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "$base" install-online.sh install-online.sh.sha256
-          git commit -m "Publish verified Preview 3 raw packages [skip ci]"
-          git push origin HEAD:release/v2.2.0-preview.3
+          git commit -m "Publish verified Preview 4 raw packages [skip ci]"
+          git push origin HEAD:release/v2.2.0-preview.4
 
       - name: Publish non-production prerelease
         env:
@@ -162,7 +164,7 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS)
           sha256sum -c install-online.sh.sha256
-          gh release create v2.2.0-preview.3 dist/* install-online.sh install-online.sh.sha256 \
+          gh release create v2.2.0-preview.4 dist/* install-online.sh install-online.sh.sha256 \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "TGEEK DNS Engine V2.2 Preview 3" \
-            --notes '2.2.0-r3: read-only LuCI and CLI DNS pathway diagnostics, explicit loop graph, original native MosDNS / Nikki DNS probes, non-Fake-IP TXT probe, stale MAC sync warning, exact residual nftables rollback cleanup and last failure record. CI verifies real isolated nftables cleanup plus local MosDNS fixtures. Online install checks historical transaction state and clean rollback even when r2 was uninstalled; missing APK dependencies use trusted feeds. No automatic activation. Real WAN egress, DIRECT live connection and client DNS leak checks still require on-site validation; MAC expiry fallback risk remains. Unsigned preview APK and OpenWrt 24 IPK.'
+            --title "TGEEK DNS Engine V2.2 Preview 4" \
+            --notes '2.2.0-r4: strict scoped DNS leak guard. Fail closed for both device classes when the verified classification lease expires; reject external TCP/UDP 53 and 853 plus internal-port bypass; deny local direct connections to configured foreign DoH endpoints. Native MosDNS ad filtering and Nikki ACL remain. Requires dual-stack Nikki and supported MAC ACL. CI tests real packets in isolated namespaces. App DoH/VPN, new interfaces, ACL transition windows, actual WAN egress require separate validation. No automatic activation. Unsigned preview APK and OpenWrt 24 IPK.'
