@@ -25,7 +25,7 @@ class NativeTest(unittest.TestCase):
         for tag in ("blocklist","adlist","stats_collector"):
             self.assertEqual(tags[tag],next(p for p in sample["plugins"] if p["tag"]==tag))
         for seq in ("tg22_bypass","tg22_proxy"):
-            self.assertEqual(tags[seq]["args"][0]["exec"],"$stats_collector")
+            self.assertEqual(tags[seq]["args"][1]["exec"],"$stats_collector")
         cfg_off=n.build_config(sample,n.settings({}),"/etc/tgeek-dns-engine/v22/rules",adblock=False)
         self.assertIn("blocklist",{p["tag"] for p in cfg_off["plugins"]})
         self.assertNotIn("adlist",{p["tag"] for p in cfg_off["plugins"]})
@@ -36,7 +36,7 @@ class NativeTest(unittest.TestCase):
         original["plugins"]=[p for p in original["plugins"] if p["tag"]!="geosite_apple"]
         cfg=n.build_config(original,n.settings({}),"/etc/tgeek-dns-engine/v22/rules",apple=False)
         self.assertNotIn("geosite_apple",{p["tag"] for p in cfg["plugins"]})
-        with self.assertRaises(e.Blocked):n.build_config(original,n.settings({}),"/etc/tgeek-dns-engine/v22/rules",apple=True)
+        self.assertIn("tg30_apple_base",{p["tag"] for p in n.build_config(original,n.settings({}),"/etc/tgeek-dns-engine/v22/rules",apple=True)["plugins"]})
 
     def test_native_geo_dependencies_and_original_type(self):
         files=["/var/mosdns/geosite_cn.txt","/var/mosdns/geosite_apple.txt","/var/mosdns/geosite_category-ads-all.txt","/etc/mosdns/rule/adlist/test.txt"]
@@ -142,8 +142,8 @@ class NativeTest(unittest.TestCase):
         tags={p["tag"]:p for p in cfg["plugins"]}
         for name in ("tg22_bypass","tg22_proxy"):
             a=tags[name]["args"]
-            self.assertEqual(a[0]["exec"],"reject 3")
-            self.assertIn("qname $tg22_block",str(a[0]))
+            self.assertEqual(a[1]["exec"],"reject 3")
+            self.assertIn("qname $tg22_block",str(a[1]))
             self.assertLess(next(i for i,x in enumerate(a) if "qname $adlist" in str(x)),next(i for i,x in enumerate(a) if x["exec"]=="goto tg22_cn"))
         self.assertIn("!qname $tg22_allow",str(tags["tg22_proxy"]))
     def test_no_duplicate_tags(self):
@@ -205,7 +205,7 @@ class NativeTest(unittest.TestCase):
     def test_update_failure_preserves_rule(self):
         with tempfile.TemporaryDirectory() as td:
             d=pathlib.Path(td);p=d/"ads.txt";p.write_text("domain:old.example\n")
-            with patch.object(n,"private"),patch.object(n,"STATE",d),patch.object(n,"rule_dir",return_value=d),patch.object(n,"UPDATE",d/"update.json"),patch.object(n,"JOURNAL",d/"journal.json"),patch.object(n,"settings",return_value=n.settings({})),patch.object(n,"refresh_ads",side_effect=e.Blocked("download failed")):
+            with patch.object(n.e,"locked",side_effect=lambda **kw:__import__("contextlib").nullcontext()),patch.object(n,"private"),patch.object(n,"STATE",d),patch.object(n,"rule_dir",return_value=d),patch.object(n,"UPDATE",d/"update.json"),patch.object(n,"JOURNAL",d/"journal.json"),patch.object(n,"settings",return_value=n.settings({})),patch.object(n,"refresh_ads",side_effect=e.Blocked("download failed")):
                 with self.assertRaises(e.Blocked):n.update_ads()
             self.assertEqual(p.read_text(),"domain:old.example\n")
     def test_rpc_exposes_current_plan_version_and_tun_summary(self):

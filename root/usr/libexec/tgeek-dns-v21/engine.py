@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "3.0.0-alpha.1"
+VERSION = "3.0.0-alpha.2"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")
@@ -42,6 +42,9 @@ DOMESTIC = [
 ]
 
 class Blocked(Exception):
+    pass
+
+class Busy(Blocked):
     pass
 
 def run(args, seconds=12, required=True):
@@ -274,18 +277,23 @@ def check():
     return report
 
 @contextlib.contextmanager
-def locked():
+def locked(wait=0, name="lock"):
     if os.geteuid() != 0:
         raise Blocked("run prepare/test as root")
     BASE.mkdir(mode=0o700, exist_ok=True)
     st = BASE.lstat()
     if BASE.is_symlink() or st.st_uid != 0 or st.st_mode & 0o077:
         raise Blocked("preview state directory ownership/mode is unsafe")
-    with (BASE / "lock").open("a+") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Blocked("another preview operation is running")
+    if name not in ("lock","ads-lock"):raise Blocked("invalid lock name")
+    deadline=time.monotonic()+wait
+    with (BASE / name).open("a+") as f:
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic()>=deadline:raise Busy("其他配置任务正在运行，请稍后重试")
+                time.sleep(0.15)
         yield
 
 def prepare():

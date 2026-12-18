@@ -53,8 +53,8 @@ RULES=("allow","block","domestic","foreign")
 BOOTSTRAP_DOH=["https://223.5.5.5/dns-query","https://223.6.6.6/dns-query"]
 NODE_DOH=[x+"#DIRECT" for x in BOOTSTRAP_DOH]
 NATIVE_SOURCE=("mosdns.config.adblock","mosdns.config.ad_source","mosdns.config.apple_optimization")
-REAPPLY=("group","cache_size","persistent_cache","domestic_dns","foreign_dns","concurrency","ttl_min","ttl_max","prefer_ipv4","log_level")
-DEFAULTS={"prefer_ipv4":False,"log_level":"inherit","domestic_dns":"both","foreign_dns":"both","concurrency":2,"ttl_min":0,"ttl_max":0,"group":"🚀 默认代理","cache_size":16000,"persistent_cache":False,
+REAPPLY=("apple_optimization","group","cache_size","persistent_cache","domestic_dns","foreign_dns","concurrency","ttl_min","ttl_max","prefer_ipv4","log_level")
+DEFAULTS={"apple_optimization":True,"prefer_ipv4":False,"log_level":"inherit","domestic_dns":"both","foreign_dns":"both","concurrency":2,"ttl_min":0,"ttl_max":0,"group":"🚀 默认代理","cache_size":16000,"persistent_cache":False,
           "awa":True,"youtube":False,"subscriptions":[],"auto_update":True,"download_mode":"auto",
           "rules":{k:[] for k in RULES}}
 MAC=re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",re.I)
@@ -73,7 +73,7 @@ READY="tdge22_ready"
 FW_CHAINS=("tdge22_dns_classify","tdge22_dns_input","tdge22_dns_guard","tdge22_dns_output")
 FW_SETS=(SET4,SET6,SCOPE,READY)
 FW_NAMES=FW_CHAINS+FW_SETS
-FW_TEXT='''# TGEEK DNS Engine V2.2 r4: scoped fail-closed DNS guard; no proxy marks.
+FW_TEXT='''# TGEEK DNS Engine V3.0 alpha.2: scoped fail-closed DNS guard; no proxy marks.
 set tdge22_scope {
     type ifname
     # SCOPE_ELEMENTS
@@ -87,6 +87,7 @@ set tdge22_ready {
 # Guard before Nikki mangle/TUN and NAT, including established DNS flows.
 chain tdge22_dns_guard {
     type filter hook prerouting priority -175; policy accept;
+    iifname != "lo" fib daddr type local meta l4proto { tcp, udp } th dport { 1053, 5335, 5354, 5533 } counter drop comment "TGEEK DNS internal ports blocked pre-NAT"
     iifname @tdge22_scope meta l4proto { tcp, udp } th dport { 853, 1053, 5335, 5354, 5533 } counter drop comment "TGEEK DNS encrypted/alternate port blocked"
     iifname @tdge22_scope ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 } meta l4proto { tcp, udp } th dport 443 counter drop comment "TGEEK DNS known IPv4 DoH blocked"
     iifname @tdge22_scope ip6 daddr { 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844 } meta l4proto { tcp, udp } th dport 443 counter drop comment "TGEEK DNS known IPv6 DoH blocked"
@@ -203,7 +204,7 @@ def settings(obj=None):
     if d["ttl_max"] and d["ttl_min"]>d["ttl_max"]:raise e.Blocked("最小 TTL 不得大于最大 TTL")
     if d["download_mode"] not in ("auto","direct","proxy"):raise e.Blocked("下载方式无效")
     if d["log_level"] not in ("inherit","error","warn","info","debug"):raise e.Blocked("日志级别无效")
-    for k in ("prefer_ipv4","persistent_cache","awa","youtube","auto_update"):
+    for k in ("apple_optimization","prefer_ipv4","persistent_cache","awa","youtube","auto_update"):
         if type(d[k])!=bool:raise e.Blocked("开关类型无效")
     if not isinstance(d["subscriptions"],list) or len(d["subscriptions"])>5:raise e.Blocked("最多五个自定义订阅")
     d["subscriptions"]=list(dict.fromkeys(validate_url(u) for u in d["subscriptions"]))
@@ -248,11 +249,26 @@ def bootstrap_check():
 def rule_dir():
     d=STATE/"rules";private(d);return d
 
+APPLE_BASE=("apple.com","apple.com.cn","icloud.com","icloud.com.cn","mzstatic.com","itunes.com","apple-cloudkit.com")
+AD_SLOTS=("awa","youtube",*("custom"+str(i) for i in range(5)))
+def source_files(opts,state):
+    configured=ads_v3.sources(opts)
+    keys=[key for key,_,_ in configured if key.startswith("custom-")]
+    mapping={"awa":"awa","youtube":"youtube",**dict(zip(AD_SLOTS[2:],keys))}
+    enabled={key for key,_,on in configured if on}
+    files={slot:"\n".join(state.get(mapping.get(slot),{}).get("rows",[]) or [SENTINEL])+"\n"
+           if mapping.get(slot) in enabled else SENTINEL+"\n" for slot in AD_SLOTS}
+    return files,mapping
+
 def write_rules(opts):
     d=rule_dir()
     for k in RULES:write(d/(k+".txt"),"\n".join(opts["rules"][k] or [SENTINEL])+"\n")
     for k in ("ads","presets"):
         p=d/(k+".txt")
+        if not p.exists():write(p,SENTINEL+"\n")
+    write(d/"apple.txt","\n".join("domain:"+x for x in APPLE_BASE)+"\n")
+    for slot in AD_SLOTS:
+        p=d/("ads-"+slot+".txt")
         if not p.exists():write(p,SENTINEL+"\n")
     # Conservative exact exceptions; no broad Apple/Microsoft/Steam overrides.
     write(d/"presets.txt","full:captive.apple.com\nfull:www.msftconnecttest.com\nfull:dns.msftncsi.com\n")
@@ -282,7 +298,7 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
             plugins.append(item)
     if not any(p["tag"]=="geosite_cn" for p in plugins):raise e.Blocked("原版 geosite_cn 缺失")
     if adblock and not any(p["tag"]=="adlist" for p in plugins):raise e.Blocked("原版广告规则未加载")
-    if apple and not any(p["tag"]=="geosite_apple" for p in plugins):raise e.Blocked("已启用 Apple 优化但原版 geosite_apple 缺失")
+    if apple:plugins.append(ds("tg30_apple_base",rules/"apple.txt"))
     for tag in ("hosts","redirect"):
         item=native_tags(original,tag,tag)
         if item:plugins.append(item)
@@ -290,6 +306,7 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
         item=native_tags(original,"stats_collector",("stats_api","stats_collector"))
         if item:plugins.append(item)
     for k in (*RULES,"ads","presets","private"):plugins.append(ds("tg22_"+k,rules/(k+".txt")))
+    for slot in AD_SLOTS:plugins.append(ds("tg30_ad_"+slot,rules/("ads-"+slot+".txt")))
     cache={"size":opts["cache_size"],"lazy_cache_ttl":0}
     if opts["persistent_cache"]:cache.update(dump_file=str(persistent_path or STATE/"domestic-cache.dump"),dump_interval=600)
     plugins.extend([P("lazy_cache","cache",cache),
@@ -297,22 +314,25 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
         P("tg22_nikki_upstream","forward",{"concurrent":1,"upstreams":[{"addr":"tcp://127.0.0.1:1053"}]}),
         P("tg22_lan_upstream","forward",{"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{local}"}]})])
     tags={p["tag"] for p in plugins}
-    common=[]
+    common=[S("metrics_collector tg30_total")]
     if "stats_collector" in tags:common.append(S("$stats_collector"))
     common.append(S("reject 3","qname $tg22_block"))
     if "blocklist" in tags:common.append(S("reject 3","qname $blocklist"))
     allowed=["!qname $tg22_allow","!qname $tg22_presets"]
     if "whitelist" in tags:allowed.append("!qname $whitelist")
-    for ads in ("adlist","tg22_ads"):
-        if ads in tags:common.append(S("reject 3",["qname $"+ads]+allowed))
+    def append_ads(suffix=""):
+        for ads,label in [("adlist","native")]+[("tg30_ad_"+slot,slot) for slot in AD_SLOTS]+[("tg22_ads","aggregate")]:
+            if ads in tags:
+                match=["qname $"+ads]+allowed
+                common.extend([S("metrics_collector tg30_ad_"+label+suffix,match),S("reject 3",match)])
+    append_ads()
     if "hosts" in tags:common.extend([S("$hosts"),S("accept","has_resp")])
     # Redirect rules change the qname; do not permit the replacement to evade ad rules.
     if "redirect" in tags:
         common.append(S("$redirect"))
         common.append(S("reject 3","qname $tg22_block"))
         if "blocklist" in tags:common.append(S("reject 3","qname $blocklist"))
-        for ads in ("adlist","tg22_ads"):
-            if ads in tags:common.append(S("reject 3",["qname $"+ads]+allowed))
+        append_ads("_redirect")
         common.append(S("accept","has_resp"))
     common.extend([S("goto tg22_local","qname $tg22_private"),S("goto tg22_local","qtype 12")])
     ttl=[S("ttl %d-%d"%(opts["ttl_min"],opts["ttl_max"]),["has_wanted_ans","rcode 0"])] if opts["ttl_min"] or opts["ttl_max"] else []
@@ -321,14 +341,17 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
         P("tg22_cn","sequence",[S("metrics_collector tg22_cn")]+([S("prefer_ipv4")] if opts["prefer_ipv4"] else [])+[S("$lazy_cache"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7")]+ttl+[S("accept","has_resp"),S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7")]+ttl+[S("accept","has_resp"),S("reject 2")]),
         P("tg22_uncached","sequence",[S("metrics_collector tg22_ddns"),S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("reject 2")]),
         P("tg22_foreign_path","sequence",[S("metrics_collector tg22_foreign"),S("$tg22_nikki_upstream"),S("accept","has_resp"),S("reject 2")])])
-    if apple and "geosite_apple" in tags:
+    if apple:
         # Dedicated Ali-only terminal sequence; separate cache prevents inherited foreign/Tencent answers.
         plugins.extend([P("tg30_apple_cache","cache",{"size":2000,"lazy_cache_ttl":0}),P("tg30_apple_upstream","forward",{"concurrent":1,"upstreams":copy.deepcopy(e.DOMESTIC[:1])}),P("tg30_apple","sequence",[S("metrics_collector tg30_apple"),S("$tg30_apple_cache"),S("accept","has_resp"),S("$tg30_apple_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("reject 2")])])
-    apple_route=[S("goto tg30_apple","qname $geosite_apple")] if apple and "geosite_apple" in tags else []
+    apple_route=([S("goto tg30_apple","qname $tg30_apple_base")]+([S("goto tg30_apple","qname $geosite_apple")] if "geosite_apple" in tags else [])) if apple else []
     uncached=[S("goto tg22_uncached","qname $ddnslist")] if "ddnslist" in tags else []
     # Both main and DIRECT are terminal domestic-only. Do not cache fake-IP in native cache.
     plugins.append(P("tg22_bypass","sequence",copy.deepcopy(common)+uncached+apple_route+[S("goto tg22_cn")]))
-    route=copy.deepcopy(common)+uncached+[S("goto tg22_cn","qname $tg22_domestic")]
+    proxy_common=copy.deepcopy(common)
+    for step in proxy_common:
+        if step.get("exec","").startswith("metrics_collector tg30_"):step["exec"]+="_proxy"
+    route=proxy_common+uncached+[S("goto tg22_cn","qname $tg22_domestic")]
     if "whitelist" in tags:route.append(S("goto tg22_cn","qname $whitelist"))
     route.append(S("goto tg22_foreign_path","qname $tg22_foreign"))
     if "greylist" in tags:route.append(S("goto tg22_foreign_path","qname $greylist"))
@@ -688,7 +711,7 @@ def preflight():
         acl=classify();result["scope"]=acl["interfaces"];result["acl"]={"mac_count":len(acl["macs"]),"interfaces":len(acl["interfaces"]),"families":acl["families"]}
         original=e.load(e.NATIVE)
         if str((original.get("api") or {}).get("http","")).rsplit(":",1)[-1]!="9091":b.append("本预览要求原生统计 API 9091")
-        cfg=build_config(original,opts,STATE/"rules",apple=legacy.get("mosdns.config.apple_optimization")=="1",adblock=legacy.get("mosdns.config.adblock")=="1")
+        cfg=build_config(original,opts,STATE/"rules",apple=opts["apple_optimization"],adblock=legacy.get("mosdns.config.adblock")=="1")
         result["geo_export"]=geo_export_plan(cfg,db)
         result["native_source"]={k:read_key(k) for k in NATIVE_SOURCE}
         if not b:
@@ -928,7 +951,14 @@ def apply():
     j=backup(fresh,updates,new)
     try:
         private(STATE);write_rules(opts)
-        cfg=build_config(original,opts,STATE/"rules",apple=legacy.get("mosdns.config.apple_optimization")=="1",adblock=legacy.get("mosdns.config.adblock")=="1")
+        old_ad_state=read(STATE/"ad-sources.json",{})
+        if old_ad_state and not read(UPDATE,{}).get("migration_pending"):
+            effective=set((rule_dir()/"ads.txt").read_text().splitlines())
+            filtered={key:dict(v,rows=[row for row in v.get("rows",[]) if row in effective]) for key,v in old_ad_state.items()}
+            files,mapping=source_files(opts,filtered)
+            for slot,value in files.items():write(rule_dir()/("ads-"+slot+".txt"),value)
+            save(STATE/"ad-slots.json",mapping)
+        cfg=build_config(original,opts,STATE/"rules",apple=opts["apple_optimization"],adblock=legacy.get("mosdns.config.adblock")=="1")
         # Repeat source verification immediately before modification; no missing rule is silently skipped.
         if native_rule_files(cfg)!=fresh["geo_export"]["files"]:raise e.Blocked("原版规则依赖发生变化，请重新预检")
         # Keep original config for regeneration and native rule source references.
@@ -1042,38 +1072,55 @@ def restart_rules(j):
     legacy.svc("mosdns","restart");native_rule_files(e.load(CUSTOM));health()
 
 def update_ads(target=None,rollback=False):
-    private(STATE);opts=settings();d=rule_dir();p=d/"ads.txt"
-    j=read(JOURNAL,{})
-    if active(j) and j["state"]!="committed":raise e.Blocked("试运行/回退中不更新规则")
-    last=read(UPDATE,{})
-    old=p.read_text() if p.is_file() else SENTINEL+"\n"
-    old_state=read(STATE/"ad-sources.json",{})
-    try:
-        state,rows,reports=refresh_ads(opts,target,rollback)
-        configured=ads_v3.sources(opts)
-        missing=[key for key,url,on in configured if on and not state.get(key,{}).get("rows")]
-        # V2 aggregate is unattributed: never remove it before every enabled source has a valid independent version.
-        unattributed=not old_state and any(x and x!=SENTINEL for x in old.splitlines())
-        pending=bool(missing and (unattributed or last.get("migration_pending")))
-        if not pending:
-            write(p,"\n".join(rows or [SENTINEL])+"\n")
-            try:
-                if p.read_text()!=old:restart_rules(j)
-            except (e.Blocked,OSError):
-                write(p,old)
-                if active(j):legacy.svc("mosdns","restart")
-                raise
-        save(STATE/"ad-sources.json",state)
-        failed=[key for key,report in reports.items() if not report["ok"]]
-        report={"ok":not failed and not pending,"partial":bool(failed),"migration_pending":pending,
-                "attempted":int(time.time()),"updated":int(time.time()) if not pending else last.get("updated",0),
-                "count":len(rows) if not pending else len([x for x in old.splitlines() if x and x!=SENTINEL]),
-                "sources":ads_v3.public_status(state,configured,reports),"error":"部分订阅未成功；保留各源有效版本" if failed or pending else None}
-    except (e.Blocked,OSError,ValueError,UnicodeError) as ex:
-        report=dict(last,ok=False,error=str(ex) if isinstance(ex,e.Blocked) else "订阅下载或规则校验失败",attempted=int(time.time()))
-    save(UPDATE,report)
-    if not report["ok"]:raise e.Blocked(report["error"])
-    return report
+    # Source downloads may take minutes; never hold the coordinator lease lock during I/O.
+    with e.locked(wait=0,name="ads-lock"):
+        with e.locked(wait=30):
+            private(STATE);opts=settings();d=rule_dir();p=d/"ads.txt"
+            j=read(JOURNAL,{})
+            if active(j) and j["state"]!="committed":raise e.Blocked("试运行/回退中不更新规则")
+            last=read(UPDATE,{})
+            old=p.read_text() if p.is_file() else SENTINEL+"\n"
+            old_state=read(STATE/"ad-sources.json",{})
+        try:
+            state,rows,reports=refresh_ads(opts,target,rollback)
+            failure=None
+        except (e.Blocked,OSError,ValueError,UnicodeError) as ex:
+            failure=str(ex) if isinstance(ex,e.Blocked) else "订阅下载或规则校验失败"
+        with e.locked(wait=30):
+            # Discard stale download if settings or ownership changed while fetching.
+            if settings()!=opts or read(JOURNAL,{})!=j or read(STATE/"ad-sources.json",{})!=old_state or (p.read_text() if p.is_file() else SENTINEL+"\n")!=old:
+                raise e.Blocked("下载期间配置已变化，请重新更新；未修改有效规则")
+            if active(j):verify_active(j,opts)
+            if failure:
+                report=dict(last,ok=False,error=failure,attempted=int(time.time()))
+            else:
+                configured=ads_v3.sources(opts)
+                missing=[key for key,url,on in configured if on and not state.get(key,{}).get("rows")]
+                unattributed=not old_state and any(x and x!=SENTINEL for x in old.splitlines())
+                pending=bool(missing and (unattributed or last.get("migration_pending")))
+                if not pending:
+                    files,mapping=source_files(opts,state)
+                    changes={p:"\n".join(rows or [SENTINEL])+"\n",**{d/("ads-"+slot+".txt"):value for slot,value in files.items()}}
+                    prior={q:q.read_text() if q.is_file() else SENTINEL+"\n" for q in changes}
+                    try:
+                        for q,value in changes.items():write(q,value)
+                        if changes!=prior:restart_rules(j)
+                        save(STATE/"ad-slots.json",mapping)
+                    except (e.Blocked,OSError):
+                        for q,value in prior.items():write(q,value)
+                        if active(j):legacy.svc("mosdns","restart")
+                        raise
+                save(STATE/"ad-sources.json",state)
+                failed=[key for key,report in reports.items() if not report["ok"]]
+                prior_reports={x["id"]:x.get("last") for x in last.get("sources",[]) if x.get("last")}
+                prior_reports.update(reports)
+                report={"ok":not failed and not pending,"partial":bool(failed),"migration_pending":pending,
+                        "attempted":int(time.time()),"updated":int(time.time()) if not pending else last.get("updated",0),
+                        "count":len(rows) if not pending else len([x for x in old.splitlines() if x and x!=SENTINEL]),
+                        "sources":ads_v3.public_status(state,configured,prior_reports),"error":"部分订阅未成功；保留各源有效版本" if failed or pending else None}
+            save(UPDATE,report)
+            if not report["ok"]:raise e.Blocked(report["error"])
+            return report
 
 def rollback_ads(target=None):
     if not target:raise e.Blocked("请选择需要回退的广告源")
@@ -1110,13 +1157,29 @@ def path_metrics(s):
     return {"domestic_queries":cn+(ddns or 0) if cn is not None else None,
             "foreign_queries":values.get("tg22_foreign"),"direct_queries":values.get("tg22_direct")}
 
+def ad_metrics(s):
+    values={}
+    for line in s.splitlines():
+        found=re.match(r'^mosdns_metrics_collector_query_total\{([^}]+)\}\s+([0-9.eE+-]+)$',line)
+        if found:
+            tag=re.search(r'(?:^|,)name="(tg30_[a-z0-9_]+)"(?:,|$)',found[1])
+            if tag:values[tag[1]]=float(found[2])
+    def count(name):
+        return sum(values.get(name+suffix,0) for suffix in ("","_proxy","_redirect","_redirect_proxy"))
+    total=count("tg30_total")
+    if not total:return {"ad_queries":None,"ad_hits":None,"ad_hit_rate":None,"ad_hits_by_slot":{}}
+    slots={k:count("tg30_ad_"+k) for k in ("native",*AD_SLOTS,"aggregate")}
+    hits=sum(slots.values())
+    return {"ad_queries":total,"ad_hits":hits,"ad_hit_rate":round(hits/total*100,2) if hits<=total else None,"ad_hits_by_slot":slots,
+            "apple_queries":values.get("tg30_apple",0)}
+
 def metrics():
     try:
         op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with op.open("http://127.0.0.1:9091/metrics",timeout=1) as r:s=r.read(1_000_000).decode()
         hits=sum(float(x) for x in re.findall(r"(?m)^[A-Za-z_:]*cache_hit_total(?:\{[^\n]*\})?\s+([0-9.eE+-]+)",s))
         queries=sum(float(x) for x in re.findall(r"(?m)^[A-Za-z_:]*cache_query_total(?:\{[^\n]*\})?\s+([0-9.eE+-]+)",s))
-        return {"cache_hits":hits,"cache_queries":queries or None,"hit_rate":round(hits/queries*100,2) if queries and hits<=queries else None,**path_metrics(s)}
+        return {"cache_hits":hits,"cache_queries":queries or None,"hit_rate":round(hits/queries*100,2) if queries and hits<=queries else None,**path_metrics(s),**ad_metrics(s)}
     except (OSError,ValueError):return {}
 
 def status():
@@ -1137,6 +1200,7 @@ def status():
     elif time.time()-sync.get("at",0)>=12:result["sync"]={"ok":False,"reason":"分类未同步或超时"}
     if result["active"]:
         result["metrics"]=metrics()
+        result["ad_slot_mapping"]=read(STATE/"ad-slots.json",{})
         try:
             intact=fw_fingerprint()==j.get("fw_hash")
             scope=j.get("plan",{}).get("scope",[])
@@ -1150,6 +1214,7 @@ def status():
 def monitor():
     """Only a coordinator. The original service owns all DNS sockets."""
     last_update_date=None
+    update_process=None
     while True:
         try:
             j=read(JOURNAL,{})
@@ -1163,10 +1228,9 @@ def monitor():
                     return
                 time.sleep(2);continue
             if j["state"]=="trial" and time.time()>=j["deadline"]:
-                pause()
                 with e.locked():
                     cur=read(JOURNAL,{})
-                    if cur.get("state")=="trial":restore(cur)
+                    if cur.get("state")=="trial":pause();restore(cur)
                 return
             with e.locked():
                 j=read(JOURNAL,{})
@@ -1175,14 +1239,21 @@ def monitor():
                 if not legacy.group_ok(legacy.rt(),opts["group"]):raise e.Blocked("未能核验有效国外 DNS 代理组")
                 sync_sets(acl)
                 save(SYNC,{"ok":True,"at":int(time.time()),"mac_count":len(acl["macs"]),"families":acl["families"],"interfaces":len(acl["interfaces"])})
+            if update_process is not None and update_process.poll() is not None:update_process=None
             today=time.strftime("%Y-%m-%d")
             if j["state"]=="committed" and opts["auto_update"] and (opts["awa"] or opts["youtube"] or opts["subscriptions"]) and time.strftime("%H:%M")>="04:30" and today!=last_update_date:
                 ad=read(UPDATE,{})
                 last_update_date=today
                 if time.strftime("%Y-%m-%d",time.localtime(max(ad.get("updated",0),ad.get("attempted",0))))!=today:
-                    try:
-                        with e.locked():update_ads()
-                    except e.Blocked:pass
+                    if update_process is None:
+                        try:
+                            update_process=subprocess.Popen([sys.executable,str(Path(e.__file__).resolve()),"integration-update"],
+                                stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+                        except OSError:pass
+
+        except e.Busy:
+            # Contention is not a classification failure; let the existing lease expire naturally.
+            pass
         except (OSError,ValueError,KeyError,TypeError,e.Blocked) as ex:
             pause()
             try:save(SYNC,{"ok":False,"at":int(time.time()),"reason":str(ex) if isinstance(ex,e.Blocked) else "配置协调失败"})
@@ -1215,7 +1286,9 @@ def main(action,payload=None):
             if j.get("state") in ("applying","trial","rolling_back"):
                 restore(j,partial=j["state"]=="applying")
         return {}
-    with e.locked():
+    if action=="update":return update_ads(payload)
+    if action=="ads-rollback":return rollback_ads(payload)
+    with e.locked(wait=30):
         private(STATE)
         if action=="check":
             result=preflight();save(PLAN,result);return result
@@ -1226,7 +1299,5 @@ def main(action,payload=None):
             if not active(j):raise e.Blocked("没有活动联合配置")
             restore(j,partial=False)
         elif action=="settings":return save_settings(payload)
-        elif action=="update":return update_ads(payload)
-        elif action=="ads-rollback":return rollback_ads(payload)
         else:raise e.Blocked("未知联合配置操作")
         return status()

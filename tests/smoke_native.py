@@ -16,6 +16,9 @@ def main():
         if patched:
             files["adlist"]+="||ad-format.example^\n||ad-allowed.example^\n@@||ad-allowed.example^\n"
             files["blocklist"]+="||block-format.example^\n"
+        files["apple"]="domain:apple.com\n"
+        for slot in n.AD_SLOTS:files["ads-"+slot]=n.SENTINEL+"\n"
+        files["ads-awa"]="domain:awa.example\n"
         for k,v in files.items():(stage/(k+".txt")).write_text(v)
         volatile=stage/"var-mosdns";volatile.mkdir()
         geo_sources={}
@@ -54,7 +57,7 @@ def main():
             before=nik.count
             assert q(15530,"www.google.com")["answers"]==["192.0.2.10"]
             assert q(15535,"www.google.com")["answers"]==["192.0.2.10"] and nik.count==before
-            for domain in ("ad.example","extra-ad.example","manual-block.example","original-block.example"):
+            for domain in ("ad.example","extra-ad.example","awa.example","manual-block.example","original-block.example"):
                 for port in (15530,15533,15535):
                     assert q(port,domain)["status"]=="NXDOMAIN",(port,domain)
             if patched:
@@ -72,7 +75,8 @@ def main():
                 assert q(port,"nas.lan")["answers"]==["192.0.2.20"]
                 assert q(port,"www.baidu.com",host="::1",tcp=True)["answers"]==["192.0.2.10"]
             with urllib.request.urlopen("http://127.0.0.1:%d/metrics"%e.API,timeout=3) as r:
-                metrics=n.path_metrics(r.read().decode())
+                raw=r.read().decode();metrics=n.path_metrics(raw);ads=n.ad_metrics(raw)
+            assert ads["ad_hits_by_slot"]["awa"]==3 and ads["ad_hits_by_slot"]["aggregate"]==3,ads
             assert all(metrics[k] is not None and metrics[k]>0 for k in ("domestic_queries","foreign_queries","direct_queries")),metrics
         print("PASS: GeoSite custom-mode deletion/regeneration fixture, native config, shared domestic cache, independent fake IP, three-entry ads, DNS exceptions, IPv6 TCP and private zone")
 

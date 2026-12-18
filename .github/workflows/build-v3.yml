@@ -105,13 +105,13 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" dist
       - name: Source and checksums
         run: |
-          git archive --format=tar.gz --prefix=tgeek-dns-engine-3.0.0-alpha.1/ HEAD > dist/TGEEK-DNS-Engine-3.0.0-alpha.1-source.tar.gz
+          git archive --format=tar.gz --prefix=tgeek-dns-engine-3.0.0-alpha.2/ HEAD > dist/TGEEK-DNS-Engine-3.0.0-alpha.2-source.tar.gz
           cd dist
           sha256sum *.apk *.ipk *.tar.gz *.txt > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: tgeek-dns-engine-3.0.0-alpha.1
+          name: tgeek-dns-engine-3.0.0-alpha.2
           path: dist/
           if-no-files-found: error
           retention-days: 30

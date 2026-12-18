@@ -42,7 +42,7 @@ return view.extend({
         inputs.foreign_dns=select([['both','Cloudflare + Google'],['cloudflare','仅 Cloudflare'],['google','仅 Google']]);
         inputs.concurrency=select([['1','1'],['2','2']]);
         ['ttl_min','ttl_max'].forEach(function(k){inputs[k]=E('input',{'type':'number','min':0,'max':86400,'class':'cbi-input-text'});});
-        inputs.prefer_ipv4=checkBox();inputs.log_level=select([['inherit','继承原版'],['error','错误'],['warn','警告'],['info','信息'],['debug','调试']]);
+        inputs.apple_optimization=checkBox();inputs.prefer_ipv4=checkBox();inputs.log_level=select([['inherit','继承原版'],['error','错误'],['warn','警告'],['info','信息'],['debug','调试']]);
         inputs.persist=checkBox();inputs.awa=checkBox();inputs.youtube=checkBox();inputs.download_mode=select([["auto","自动（预设源直连失败则代理）"],["direct","仅直连"],["proxy","仅预设源 Nikki 7890"]]);inputs.auto=checkBox();inputs.subscriptions=ta();
         ['allow','block','domestic','foreign'].forEach(function(k){inputs[k]=ta();});
         function groupOptions(names,value){
@@ -59,13 +59,13 @@ return view.extend({
             groupOptions(p.groups,s.group||'🚀 默认代理');inputs.cache.value=s.cache_size||16000;
             inputs.domestic_dns.value=s.domestic_dns||'both';inputs.foreign_dns.value=s.foreign_dns||'both';inputs.concurrency.value=String(s.concurrency||2);
             inputs.ttl_min.value=s.ttl_min||0;inputs.ttl_max.value=s.ttl_max||0;
-            inputs.prefer_ipv4.checked=!!s.prefer_ipv4;inputs.log_level.value=s.log_level||'inherit';
+            inputs.apple_optimization.checked=s.apple_optimization!==false;inputs.prefer_ipv4.checked=!!s.prefer_ipv4;inputs.log_level.value=s.log_level||'inherit';
             inputs.persist.checked=!!s.persistent_cache;inputs.awa.checked=!!s.awa;inputs.youtube.checked=!!s.youtube;inputs.download_mode.value=s.download_mode||"auto";inputs.auto.checked=!!s.auto_update;
             inputs.subscriptions.value=(s.subscriptions||[]).join('\n');
             ['allow','block','domestic','foreign'].forEach(function(k){inputs[k].value=((s.rules||{})[k]||[]).join('\n');});
         }
         function collect(){
-            var s={prefer_ipv4:inputs.prefer_ipv4.checked,log_level:inputs.log_level.value,domestic_dns:inputs.domestic_dns.value,foreign_dns:inputs.foreign_dns.value,concurrency:Number(inputs.concurrency.value),ttl_min:Number(inputs.ttl_min.value),ttl_max:Number(inputs.ttl_max.value),group:inputs.group.value,cache_size:Number(inputs.cache.value),persistent_cache:inputs.persist.checked,
+            var s={apple_optimization:inputs.apple_optimization.checked,prefer_ipv4:inputs.prefer_ipv4.checked,log_level:inputs.log_level.value,domestic_dns:inputs.domestic_dns.value,foreign_dns:inputs.foreign_dns.value,concurrency:Number(inputs.concurrency.value),ttl_min:Number(inputs.ttl_min.value),ttl_max:Number(inputs.ttl_max.value),group:inputs.group.value,cache_size:Number(inputs.cache.value),persistent_cache:inputs.persist.checked,
                 awa:inputs.awa.checked,youtube:inputs.youtube.checked,download_mode:inputs.download_mode.value,auto_update:inputs.auto.checked,subscriptions:inputs.subscriptions.value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean),rules:{}};
             ['allow','block','domestic','foreign'].forEach(function(k){s.rules[k]=inputs[k].value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean);});
             return s;
@@ -142,12 +142,12 @@ return view.extend({
                     lines(restore.conflicts)
                 ]),
                 card('广告规则运行与更新',[
-                    kv('原版广告过滤',(s.native_options||{}).adblock?'启用':'关闭'),kv('原版 Apple 优化',(s.native_options||{}).apple?'启用 · Ali DoH':'关闭'),kv('补充订阅有效规则',ads.count==null?'未更新':ads.count),kv('最近成功更新',ads.updated?new Date(ads.updated*1000).toLocaleString():'未执行'),
+                    kv('原版广告过滤',(s.native_options||{}).adblock?'启用':'关闭'),kv('TGEEK Apple 优化',(s.settings||{}).apple_optimization?'启用 · Ali DoH':'关闭'),kv('原版 Apple 开关 (保留)',(s.native_options||{}).apple?'启用':'关闭'),kv('广告拦截次数',met.ad_hits==null?'暂无统计':met.ad_hits),kv('广告命中率',met.ad_hit_rate==null?'暂无统计':met.ad_hit_rate+'%'),kv('原生广告命中',(met.ad_hits_by_slot||{}).native==null?'暂无统计':met.ad_hits_by_slot.native),kv('未归属旧规则命中',(met.ad_hits_by_slot||{}).aggregate==null?'暂无统计':met.ad_hits_by_slot.aggregate),E('small',{},['计数自 MosDNS 本次启动，按首个命中来源统计；重启清零。']),kv('补充订阅有效规则',ads.count==null?'未更新':ads.count),kv('最近成功更新',ads.updated?new Date(ads.updated*1000).toLocaleString():'未执行'),
                     ads.last_failure?E('p',{},['上一轮失败原因：'+s.last_failure]):E('span'),
-                    s.error?E('p',{'class':'td22-bad'},[ads.error]):E('span'),
+                    ads.error?E('p',{'class':'td22-bad'},[ads.error]):E('span'),
                     div('td22-actions',[act('update','立即更新广告规则',function(){ask('native-update','更新广告订阅','使用已保存的订阅配置，校验并备份旧规则；活动状态会短暂重启原版 MosDNS。');},true),E('span',{},['单源回退请在下方对应订阅操作'])])
                 ]),
-                card('独立订阅状态',[(s.ad_sources||[]).length?div('td22-grid',s.ad_sources.map(function(src){var last=(ads.sources||[]).filter(function(x){return x.id===src.id;})[0]||{};return div('td22-field',[E('strong',{},[src.id==='awa'?'秋风 AWAvenue':src.id==='youtube'?'YouTube 专项':src.id]),E('small',{},[src.url]),kv('状态',src.enabled?'启用':'停用'),kv('规则数量',src.count||0),kv('最后更新',src.updated?new Date(src.updated*1000).toLocaleString():'未更新'),kv('最近结果',last.last?(last.last.ok?'成功':last.last.error||'失败'):'未执行'),div('td22-actions',[E('button',{'class':'btn cbi-button','type':'button','disabled':busy||!src.enabled||(active&&s.state!=='committed')?'disabled':null,'click':function(){ask('native-update','独立更新','仅更新该订阅，失败保留旧规则。',null,src.id);}},['下载 / 更新']),E('button',{'class':'btn cbi-button','type':'button','disabled':busy||!src.enabled||!src.history||(active&&s.state!=='committed')?'disabled':null,'click':function(){ask('native-ads-rollback','独立回退','仅回退该来源。',null,src.id);}},['回退'])])]);})):E('p',{},['暂无订阅'])]),
+                card('独立订阅状态',[(s.ad_sources||[]).length?div('td22-grid',s.ad_sources.map(function(src){var last=(ads.sources||[]).filter(function(x){return x.id===src.id;})[0]||{};var slot=Object.keys(s.ad_slot_mapping||{}).filter(function(k){return s.ad_slot_mapping[k]===src.id;})[0];var hits=(met.ad_hits_by_slot||{})[slot];return div('td22-field',[E('strong',{},[src.id==='awa'?'秋风 AWAvenue':src.id==='youtube'?'YouTube 专项':src.id]),E('small',{},[src.url]),kv('状态',src.enabled?'启用':'停用'),kv('规则数量',src.count||0),kv('本次运行命中',hits==null?'暂无统计':hits),kv('最后更新',src.updated?new Date(src.updated*1000).toLocaleString():'未更新'),kv('最近结果',last.last?(last.last.ok?'成功':last.last.error||'失败'):'未执行'),div('td22-actions',[E('button',{'class':'btn cbi-button','type':'button','disabled':busy||!src.enabled||(active&&s.state!=='committed')?'disabled':null,'click':function(){ask('native-update','独立更新','仅更新该订阅，失败保留旧规则。',null,src.id);}},['下载 / 更新']),E('button',{'class':'btn cbi-button','type':'button','disabled':busy||!src.enabled||!src.history||(active&&s.state!=='committed')?'disabled':null,'click':function(){ask('native-ads-rollback','独立回退','仅回退该来源。',null,src.id);}},['回退'])])]);})):E('p',{},['暂无订阅'])]),
                 card('旧补丁迁移',[
                     kv('迁移状态',statusName(m.state)),lines(scan.blockers),lines(scan.actions),
                     div('td22-actions',[act('scan','扫描旧补丁',function(){launch('scan',false);},false),act('migrate','确认迁移',function(){ask('apply','清理旧补丁','先备份，仅恢复已核验的旧补丁；可能短暂重启服务。');},true),act('mback','回退旧迁移',function(){ask('rollback','恢复旧迁移','仅在确实需要恢复旧补丁时执行。');},false)])
@@ -163,12 +163,12 @@ return view.extend({
             disable('scan',busy||active||s.old_production_active);disable('migrate',busy||active||s.old_production_active||!scan.plan_id||(scan.blockers||[]).length||scan.no_changes);
             disable('mback',busy||active||s.old_production_active||m.state!=='committed');
             disable('save',busy||(active&&s.state!=='committed')||s.old_production_active);
-            ['group','cache','persist','domestic_dns','foreign_dns','concurrency','ttl_min','ttl_max','prefer_ipv4','log_level'].forEach(function(k){inputs[k].disabled=active;});
+            ['group','cache','persist','domestic_dns','foreign_dns','concurrency','ttl_min','ttl_max','prefer_ipv4','log_level','apple_optimization'].forEach(function(k){inputs[k].disabled=active;});
             showPage();
         }
         var configuration=card('原生 DNS 联合配置参数',[
             div('td22-grid',[field('国外 DNS 代理组',inputs.group,'只配置 DNS 出口，不修改网站流量代理组。'),field('国内缓存容量',inputs.cache),field('持久缓存',inputs.persist,'使用独立的国内缓存文件，不混用旧 Fake-IP 缓存。')]),
-            div('td22-grid',[field('国内 / DIRECT DNS',inputs.domestic_dns,'固定地址连接，验证 TLS。'),field('国外 DNS',inputs.foreign_dns,'全部通过所选 Nikki DNS 代理组。'),field('国内上游并发',inputs.concurrency,'单上游模式实际并发为 1。'),field('国内最小 TTL（秒）',inputs.ttl_min,'0 不限制；提高 TTL 可能影响 CDN 更新。'),field('国内最大 TTL（秒）',inputs.ttl_max,'0 不限制；DDNS、国外及内网不改写。'),field('国内优先 IPv4',inputs.prefer_ipv4,'默认关闭。开启可能抑制双栈 AAAA，IPv6 自检结果受影响。'),field('MosDNS 日志级别',inputs.log_level,'信息/调试可能记录域名等信息，非排障不建议开启。')]),
+            div('td22-grid',[field('国内 / DIRECT DNS',inputs.domestic_dns,'固定地址连接，验证 TLS。'),field('国外 DNS',inputs.foreign_dns,'全部通过所选 Nikki DNS 代理组。'),field('国内上游并发',inputs.concurrency,'单上游模式实际并发为 1。'),field('国内最小 TTL（秒）',inputs.ttl_min,'0 不限制；提高 TTL 可能影响 CDN 更新。'),field('国内最大 TTL（秒）',inputs.ttl_max,'0 不限制；DDNS、国外及内网不改写。'),field('Apple 优化',inputs.apple_optimization,'独立 TGEEK 开关，Apple 核心域名仅用阿里云 DoH；变更需先安全恢复。'),field('国内优先 IPv4',inputs.prefer_ipv4,'默认关闭。开启可能抑制双栈 AAAA，IPv6 自检结果受影响。'),field('MosDNS 日志级别',inputs.log_level,'信息/调试可能记录域名等信息，非排障不建议开启。')]),
             E('p',{},['引导 DNS：阿里云固定 IP HTTPS（223.5.5.5 / 223.6.6.6），部署前验证 TLS 和标准 DoH，无明文回退。国内缓存默认 16000；IPv6 默认保留。']),
             E('p',{'class':'td22-warn'},['原版 MosDNS 仍使用自定义配置模式，原生预设界面会隐藏部分控件。DNS / 高级参数请在安全恢复后修改、保存、重新预检和部署。'])
         ]);
