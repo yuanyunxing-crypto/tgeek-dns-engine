@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TGEEK DNS Engine 2.2.0-r3 — native MosDNS/Nikki configuration coordinator."""
+"""TGEEK DNS Engine 2.2.0-r4 — native MosDNS/Nikki configuration coordinator."""
 import argparse
 import contextlib
 import fcntl
@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "2.2.0-r3"
+VERSION = "2.2.0-r4"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")
