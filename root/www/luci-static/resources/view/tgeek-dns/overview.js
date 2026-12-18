@@ -79,6 +79,7 @@ return view.extend({
                     s.backup?E('p',{},['备份：'+s.backup]):E('span'),
                     s.trial_until?E('p',{'class':'td22-warn'},['确认截止：'+new Date(s.trial_until*1000).toLocaleString()]):E('span'),
                     s.last_failure?E('p',{},['上一轮失败原因：'+s.last_failure]):E('span'),
+                    s.failure_log?E('p',{},['回退前启动日志：'+s.failure_log]):E('span'),
                     s.error?E('p',{'class':'td22-bad'},[s.error]):E('span'),lines(s.rollback_errors),
                     act('legacy','恢复 V2.1 旧接管',function(){ask('legacy-stop','恢复旧版','仅用于旧版未回退事务，正常升级无需执行。');},false)
                 ]),
@@ -93,6 +94,7 @@ return view.extend({
                     E('p',{'class':blocked?'td22-bad':p.plan_id?'td22-good':''},[blocked?'预检阻断':p.plan_id?'预检通过':'请先进行预检']),
                     p.proxy_verification?E('p',{'class':p.proxy_verification.ok?'td22-good':'td22-bad'},[(p.proxy_verification.message||'')+' '+(p.proxy_verification.chain||[]).map(function(c){return c.name+' ('+c.type+')';}).join(' → ')]):E('span'),
                     p.tun_dns_plan?E('p',{},[p.tun_dns_plan.message]):E('span'),
+                    p.geo_export?E('p',{},['原生 GeoSite 自定义导出标签：'+((p.geo_export.tags||[]).join('、')||'无需追加')+'；已核验规则依赖 '+(p.geo_export.count||0)+' 个。']):E('span'),
                     lines(p.blockers),lines(p.warnings)
                 ]),
                 card('严格 DNS 防泄露',[
