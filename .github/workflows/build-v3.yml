@@ -63,6 +63,8 @@ jobs:
       - name: Isolated nftables syntax and timeout smoke
         run: |
           PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=root/usr/libexec/tgeek-dns-v21 python3 -c 'import native; print("table inet fw4 {\n"+native.firewall_text(["br-lan"])+"}")' > "$RUNNER_TEMP/tdge22.nft"
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=root/usr/libexec/tgeek-dns-v21 python3 -c 'import native; print("table inet fw4 {\n"+native.firewall_text([],True)+"}")' > "$RUNNER_TEMP/tdge31-standalone.nft"
+          sudo unshare --net nft -f "$RUNNER_TEMP/tdge31-standalone.nft"
           sudo unshare --net sh -c '
             set -e
             nft -f "$1"
@@ -105,13 +107,13 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" dist
       - name: Source and checksums
         run: |
-          git archive --format=tar.gz --prefix=tgeek-dns-engine-3.0.0-alpha.2/ HEAD > dist/TGEEK-DNS-Engine-3.0.0-alpha.2-source.tar.gz
+          git archive --format=tar.gz --prefix=tgeek-dns-engine-3.0.0-alpha.3/ HEAD > dist/TGEEK-DNS-Engine-3.0.0-alpha.3-source.tar.gz
           cd dist
           sha256sum *.apk *.ipk *.tar.gz *.txt > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: tgeek-dns-engine-3.0.0-alpha.2
+          name: tgeek-dns-engine-3.0.0-alpha.3
           path: dist/
           if-no-files-found: error
           retention-days: 30

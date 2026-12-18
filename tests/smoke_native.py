@@ -17,6 +17,7 @@ def main():
             files["adlist"]+="||ad-format.example^\n||ad-allowed.example^\n@@||ad-allowed.example^\n"
             files["blocklist"]+="||block-format.example^\n"
         files["apple"]="domain:apple.com\n"
+        files["cdn"]="domain:cdn.example\n"
         for slot in n.AD_SLOTS:files["ads-"+slot]=n.SENTINEL+"\n"
         files["ads-awa"]="domain:awa.example\n"
         for k,v in files.items():(stage/(k+".txt")).write_text(v)
@@ -46,6 +47,7 @@ def main():
         for p in cfg["plugins"]:
             if p["tag"] in ("tg22_cn_upstream","tg30_apple_upstream"):p["args"]={"concurrent":1,"upstreams":[{"addr":f"udp://127.0.0.1:{cn.server_address[1]}"}]}
             if p["tag"]=="tg22_nikki_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{nik.server_address[1]}"}]}
+            if p["tag"]=="tg31_real_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{lan.server_address[1]}"}]}
             if p["tag"]=="tg22_lan_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{lan.server_address[1]}"}]}
         with mosdns(sys.argv[1],cfg,stage):
             def q(p,d,host="127.0.0.1",tcp=False):return e.query(p,host,d,tcp=tcp)
@@ -68,6 +70,9 @@ def main():
             assert q(15530,"allow.example")["answers"]==["192.0.2.10"]
             assert q(15533,"force-cn.example")["answers"]==["192.0.2.10"]
             assert q(15533,"foreign.baidu.com")["answers"]==["198.18.0.10"]
+            assert q(15535,"foreign.baidu.com")["answers"]==["192.0.2.20"]
+            assert q(15533,"cdn.example")["answers"]==["192.0.2.10"]
+            assert q(15535,"cdn.example")["answers"]==["192.0.2.10"]
             assert q(15533,"original-white.example")["answers"]==["192.0.2.10"]
             assert q(15533,"original-grey.example")["answers"]==["198.18.0.10"]
             assert q(15533,"apple.com.cn")["answers"]==["192.0.2.10"]
@@ -78,6 +83,21 @@ def main():
                 raw=r.read().decode();metrics=n.path_metrics(raw);ads=n.ad_metrics(raw)
             assert ads["ad_hits_by_slot"]["awa"]==3 and ads["ad_hits_by_slot"]["aggregate"]==3,ads
             assert all(metrics[k] is not None and metrics[k]>0 for k in ("domestic_queries","foreign_queries","direct_queries")),metrics
+        # Prove standalone can start with no 1053 upstream: domestic and local work,
+        # unauthorized foreign returns SERVFAIL; authorized mock DoH returns real record.
+        for allow in (False,True):
+            standalone=n.build_config(orig,n.settings({"run_mode":"standalone","standalone_foreign":allow}),stage,main=15530,proxy=15533,direct=15535,local=15534,api=e.API,apple=True,trusted_roots=(str(stage)+"/",))
+            for p in standalone["plugins"]:
+                if p["tag"] in ("tg22_cn_upstream","tg30_apple_upstream"):p["args"]={"concurrent":1,"upstreams":[{"addr":f"udp://127.0.0.1:{cn.server_address[1]}"}]}
+                if p["tag"]=="tg31_real_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{lan.server_address[1]}"}]}
+                if p["tag"]=="tg22_lan_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{lan.server_address[1]}"}]}
+            before=nik.count
+            with mosdns(sys.argv[1],standalone,stage):
+                assert e.query(15530,"127.0.0.1","www.baidu.com")["answers"]==["192.0.2.10"]
+                assert e.query(15530,"127.0.0.1","nas.lan")["answers"]==["192.0.2.20"]
+                q=e.query(15530,"127.0.0.1","www.google.com")
+                assert (q["answers"]==["192.0.2.20"] if allow else q["status"]=="SERVFAIL"),q
+            assert nik.count==before
         print("PASS: GeoSite custom-mode deletion/regeneration fixture, native config, shared domestic cache, independent fake IP, three-entry ads, DNS exceptions, IPv6 TCP and private zone")
 
 if __name__=="__main__":main()

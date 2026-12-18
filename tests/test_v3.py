@@ -9,7 +9,7 @@ class V3(unittest.TestCase):
         tags={p["tag"]:p for p in cfg["plugins"]}
         self.assertEqual(tags["tg30_apple_upstream"]["args"]["upstreams"],e.DOMESTIC[:1])
         for k in ("tg22_bypass","tg22_proxy"):self.assertIn("goto tg30_apple",str(tags[k]))
-        self.assertIn("goto tg22_bypass",str(tags["tg22_direct"]))
+        self.assertIn("goto tg30_apple",str(tags["tg22_direct"]))
         self.assertNotIn("114.114.",str(cfg))
         self.assertNotIn("tg22_nikki_upstream",str(tags["tg30_apple"]))
     def test_conversions(self):
@@ -63,6 +63,29 @@ class V3(unittest.TestCase):
             with patch.object(e,"locked",side_effect=lock),patch.object(n,"private"),patch.object(n,"STATE",d),patch.object(n,"UPDATE",d/"update.json"),patch.object(n,"JOURNAL",d/"journal.json"),patch.object(n,"rule_dir",return_value=d),patch.object(n,"settings",side_effect=[old,new]),patch.object(n,"refresh_ads",side_effect=fetch):
                 with self.assertRaisesRegex(e.Blocked,"配置已变化"):n.update_ads()
             self.assertFalse((d/"ads.txt").exists())
+    def test_standalone_no_nikki_dependencies(self):
+        sample={"plugins":[e.plugin(t,"domain_set",{"files":["/etc/mosdns/"+t+".txt"]}) for t in ("geosite_cn","adlist")]}
+        for enabled in (False,True):
+            opts=n.settings({"run_mode":"standalone","standalone_foreign":enabled})
+            tags={p["tag"]:p for p in n.build_config(sample,opts,"/etc/tgeek-dns-engine/v22/rules")["plugins"]}
+            self.assertNotIn("tg22_nikki_upstream",tags)
+            self.assertNotIn("127.0.0.1:1053",str(tags))
+            if enabled:self.assertNotIn("socks5",str(tags["tg31_real_upstream"]))
+            else:self.assertEqual(tags["tg31_real_foreign"]["args"],[e.step("reject 2")])
+            keys,new=n.prepare_uci({},opts)
+            self.assertFalse(new)
+            self.assertFalse(any(k.startswith("nikki.") for k in keys))
+            self.assertNotIn("1053",n.firewall_text([],True))
+    def test_direct_real_path_and_cdn_priority(self):
+        sample={"plugins":[e.plugin(t,"domain_set",{"files":["/etc/mosdns/"+t+".txt"]}) for t in ("geosite_cn","adlist")]}
+        for mode in ("cdn","protected"):
+            tags={p["tag"]:p for p in n.build_config(sample,n.settings({"direct_mode":mode}),"/etc/tgeek-dns-engine/v22/rules")["plugins"]}
+            seq=tags["tg22_direct"]["args"]
+            self.assertNotIn("1053",str(seq))
+            self.assertIn("qname $tg22_cdn",str(seq))
+            self.assertEqual(seq[-1]["exec"],"goto tg22_cn" if mode=="cdn" else "goto tg31_real_foreign")
+            self.assertEqual(tags["tg31_real_upstream"]["args"]["upstreams"][0]["socks5"],"127.0.0.1:7890")
+            self.assertIn(e.step("goto tg31_real_foreign","qname $tg22_foreign"),seq)
     def test_presets(self):
         self.assertTrue(n.settings({})["awa"]);self.assertFalse(n.settings({})["youtube"])
         self.assertEqual(a.sources(n.settings({}))[0][1],a.AWA)

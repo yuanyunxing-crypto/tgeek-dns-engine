@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "3.0.0-alpha.2"
+VERSION = "3.0.0-alpha.3"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")

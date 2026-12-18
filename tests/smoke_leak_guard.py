@@ -73,12 +73,13 @@ except OSError:print('blocked')
     def check_main(expected):
         for addr in addresses:
             for typ in ("udp","tcp"):probe(addr,53,typ,expected)
-    check_main("blocked") # boot/fw4 reload has no readiness lease
+    check_main("5533") # degraded path preserves domestic/local via same entry; 1053 gated
     data={"interfaces":["testlan"],"families":["ipv4","ipv6"],"macs":[proxy]}
     n.sync_sets(data)
     assert n.fw_fingerprint()==before
     assert n.ready_interfaces()=={"testlan"}
     check_main("5533")
+    assert cmd("python3","-c",code,"127.0.0.1","1053","tcp").strip()=="1053"
     for addr in addresses:
         for typ in ("udp","tcp"):
             for port in (853,1053,5335,5354,5533):probe(addr,port,typ,"blocked")
@@ -101,15 +102,16 @@ except OSError:print('blocked')
     cmd("ip","neigh","flush","dev","testlan")
     n.sync_sets(data)
     check_main("53")
-    n.pause();check_main("blocked")
+    n.pause();check_main("5533")
+    assert cmd("python3","-c",code,"127.0.0.1","1053","tcp").strip()=="blocked"
     n.sync_sets(data)
     # Force readiness to expire while MAC leases remain; test both device types.
     nft('flush set inet fw4 tdge22_ready\nadd element inet fw4 tdge22_ready { "testlan" timeout 1s }\n')
     time.sleep(2)
-    check_main("blocked")
+    check_main("5533")
     client("ip","link","set","client0","address",proxy)
     cmd("ip","neigh","flush","dev","testlan")
-    check_main("blocked")
+    check_main("5533")
     assert n.fw_fingerprint()==before
     # Block even a direct locally-routed foreign DoH socket on the exact configured IP.
     cmd("ip","addr","add","1.1.1.1/32","dev","lo")

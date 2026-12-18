@@ -99,6 +99,7 @@ def real_addresses(answers):
 def inspect():
     j = n.read(n.JOURNAL, {})
     configured = j.get("state") in ("trial", "committed")
+    opts=n.settings();standalone=configured and opts["run_mode"]=="standalone"
     rows = []
     observed = (n.JOURNAL,e.NIKKI,e.NATIVE,n.CUSTOM,"/etc/config/nikki","/etc/config/mosdns","/etc/config/dhcp")
     before={str(p):e.sha(p) for p in observed}
@@ -122,7 +123,7 @@ def inspect():
     except (OSError, ValueError, e.Blocked):
         row("nft", "联合 DNS 分类对象", "unknown", "无法读取实际 nftables 状态")
     try:
-        runtime = n.legacy.rt()
+        runtime = {} if standalone else n.legacy.rt()
         dns = runtime.get("dns") or {}
     except (OSError, ValueError, e.Blocked, TypeError):
         runtime, dns = None, {}
@@ -144,21 +145,28 @@ def inspect():
     except (OSError, ValueError, KeyError, TypeError, e.Blocked):
         graph = {}
         row("loop", "显式 DNS 环路", "unknown", "无法完整读取生效配置")
-    if configured:
+    if configured and not standalone:
         sync=n.read(n.SYNC,{})
         try:fresh=sync.get("ok") is True and 0<=time.time()-sync.get("at",0)<12 and bool(j.get("plan",{}).get("scope")) and n.ready_interfaces()==set(j["plan"]["scope"])
         except (OSError,ValueError,TypeError,e.Blocked):fresh=False
         row("sync","代理设备 DNS 分类同步","pass" if fresh else "fail",
             "协调器近期已同步；仍须验证实际终端" if fresh else
-            "分类同步超时或失败：若保护链完整，已核验接口的两类设备 DNS 将暂停，而不是回落到国内 DNS")
-    if configured:
+            "分类同步超时或失败：若保护链完整，新 DNS 请求进入受限入口，国内 / 局域网可解析，国外 1053 停止")
+    if configured and not standalone:
         try:
             intact=n.fw_fingerprint()==j.get("fw_hash")
             row("guard","严格防泄露规则","pass" if intact else "fail",
                 "已核验运行中的保护规则：外部53/853、备用入口、失效租约拦截及指定国外DoH直出限制" if intact else "防泄露规则与部署指纹不一致")
         except (OSError,ValueError,TypeError,e.Blocked):
             row("guard","严格防泄露规则","fail","无法确认防泄露规则完整性")
-    if configured and runtime is not None and cfg is not None:
+    if standalone:
+        try:
+            n.verify_owned(j,opts)
+            row("managed","MosDNS 独立配置","pass","未管理 Nikki 配置；内部 DNS 端口防护完整")
+        except (OSError,ValueError,KeyError,TypeError,e.Blocked):
+            row("managed","MosDNS 独立配置","fail","配置或内部端口防护不匹配")
+        row("standalone_foreign","独立国外 DNS","unknown","已授权国外 DoH 直接解析；不能隐藏 DNS 出口" if opts["standalone_foreign"] else "未授权国外直接解析；未知/国外查询返回失败")
+    elif configured and runtime is not None and cfg is not None:
         try:
             acl = n.verify_active(j, n.settings())
             row("managed", "联合配置与 Nikki 原有 ACL", "pass",
@@ -182,6 +190,20 @@ def inspect():
         row("foreign_upstream", "国外上游 / 配置代理组", "pass" if foreign_ok and proxy_ok else "fail",
             "MosDNS → Nikki 1053 → 指定国外 DoH / 已核验节点类型；非实际出口证明" if foreign_ok and proxy_ok
             else "国外转发或代理组配置无法核验")
+        # Read-only fallback strategy risk: only covers the terminal simple MATCH rule.
+        try:
+            rules=runtime.get("rules") or []
+            last=rules[-1].split(",") if rules and isinstance(rules[-1],str) else []
+            if len(last)==2 and last[0].strip().upper()=="MATCH":
+                target=last[1].strip()
+                if target.upper()=="DIRECT":detail="MATCH → DIRECT：未知网站可能暴露真实公网 IP"
+                else:
+                    report=n.legacy.group_report(runtime,target)
+                    detail="MATCH → "+target+"："+report["message"]
+                row("fallback","Nikki 兜底策略风险","unknown",detail+"；不会修改规则")
+            else:row("fallback","Nikki 兜底策略风险","unknown","非简单 MATCH 规则；需现场核对")
+        except (OSError,ValueError,KeyError,TypeError,e.Blocked):
+            row("fallback","Nikki 兜底策略风险","unknown","无法核验策略")
         direct_ok=(dns.get("direct-nameserver")==["udp://127.0.0.1:5335#DIRECT"]
                    and dns.get("direct-nameserver-follow-policy") is False)
         encrypted=dns.get("default-nameserver")==n.BOOTSTRAP_DOH and dns.get("proxy-server-nameserver")==n.NODE_DOH
@@ -213,7 +235,9 @@ def inspect():
     if shutil.which("dig"):
         probe("main_cn","国内 DNS 53 实测",53,DOMESTIC,True)
         probe("v6_dns","IPv6 DNS 本机入口",53,DOMESTIC,True,host="::1")
-        if configured:
+        if standalone:
+            if opts["standalone_foreign"]:probe("foreign","独立国外真实记录",53,FOREIGN,True)
+        elif configured:
             probe("v6_proxy","IPv6 代理 DNS 入口",5533,FOREIGN,False,host="::1")
             probe("v6_direct","IPv6 DIRECT 入口",5335,DOMESTIC,True,True,host="::1")
             probe("proxy_cn","代理设备国内入口 5533 实测",5533,DOMESTIC,True)
@@ -253,7 +277,7 @@ def inspect():
         row("v6_tcp","路由器 IPv6 连通性","unknown","IPv6 探测失败")
     if before!={str(p):e.sha(p) for p in observed}:
         row("changed","检测期间配置稳定性","fail","检测时配置发生变化，结果不可作为验收，请重测")
-    row("direct_live","真实 DIRECT 连接回流","unknown","入口探测不能证明真实网站规则命中；在代理终端发起已知 DIRECT 网站连接后核验")
+    if not standalone:row("direct_live","真实 DIRECT 连接回流","unknown","入口探测不能证明真实网站规则命中；在代理终端发起已知 DIRECT 网站连接后核验")
     row("wan","实际 WAN DNS 出口","unknown","不从 Fake-IP、配置或代理节点类型推断 WAN 出口；需真实终端与实际连接验证")
     row("clients","代理 / 绕过终端泄露验证","unknown","需分别从两类终端执行 DNS 泄露测试，并核对浏览器 DoH、IPv6 与外部 DNS")
     return {"version":e.VERSION,"timestamp":int(time.time()),"configured":configured,"checks":rows,

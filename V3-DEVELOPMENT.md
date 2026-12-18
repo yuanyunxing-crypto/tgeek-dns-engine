@@ -1,20 +1,19 @@
-# TGEEK DNS Engine V3.0.0-alpha.2
+# TGEEK DNS Engine V3.0.0-alpha.3
 
-**开发候选 / 禁止生产环境直接覆盖安装。** 以已验证的 r6 原版 MosDNS/Nikki 联合事务为底座，保留原备份和安全恢复机制，未修改 Nikki 设备 ACL、代理规则、节点或原版 init。任何活动 r6 / alpha.1 必须先安全恢复，检查 active=false 和 DNS 正常，再测试开发版。包版本 3.0.0-r2，内部版本 3.0.0-alpha.2。
+开发预览 / 包版本 3.0.0-r3。任何已接管的旧版必须先用旧版安全恢复；不直接覆盖运行事务。部署需要局域网现场操作，保留备份和五分钟试运行。
 
-本次实现：
-- 原生 MosDNS 53，代理设备内部 5533，Nikki 1053，DIRECT 国内专用 5335，dnsmasq 5354。局域网名称与 PTR 终止于 dnsmasq，noresolv=1；沿用 r6 的全部 PTR 本地处理，公网 PTR 暂不支持。
-- Apple GeoSite 专用 Ali DoH（固定 dial IP / TLS），在普通国内选择为腾讯时仍使用阿里，独立内存缓存防串源。移除 114 回退（生成配置不包含）；TGEEK 独立 Apple 开关默认启用；若原版未启用 GeoSite Apple，使用内置有限 Apple 核心域名集，不改原生开关；显式分流规则优先。
-- 原版广告规则保留，秋风 MosDNS v5 官方完整源默认开，YouTube 精确域名实验源默认关，常见播放根域不会被 YouTube 源封锁；并非保证不误杀。有限 Hosts / AdGuard / Clash 转换；复杂格式和例外规则拒绝，保留旧版本。自定义源通过公网固定 IP HTTPS，两个固定预设源可在直连失败时经 Nikki 7890 重试。代理下载不保证实际可达。
-- 各源独立版本、更新和回退；如从旧聚合规则迁移，所有启用源取得首份有效规则前保留旧聚合。新增源先保存配置再下载；停用或删除后执行更新才重算合并。仍通过原生 MosDNS 重启加载，未实现无中断热更新。
-- LuCI 五个模块，实际 RPC 操作；源数量/更新时间/错误、原生统计、DNS 路径、WAN 观察和恢复。严格防护保留，内部 DNS 端口在所有非回环接口的本地目的流量于 NAT 前阻断，保留合法 53 重定向。广告下载使用独立锁，提交时复核设置、运行事务和旧规则并短时加锁；协调器跳过普通锁竞争，自动下载另起进程。原版广告及各额外源按首次命中统计，旧聚合未归属命中独立显示，计数随 MosDNS 重启清零。均衡/兼容模式、最近拦截域名及原生 GeoSite 独立下载控制尚未实现。
+## 独立 DNS 与可选联动
+- 默认 linked：沿用 alpha.2 Fake-IP 53→5533→Nikki 1053，只核验并同步 MAC 白名单及默认绕过；不改 Nikki 流量规则、节点或设备 ACL。国内/本地按原版 MosDNS 解析。
+- linked 分类/代理失效：新 53 请求重定向到受限 5533；国内/本地/CDN 仍运行，Nikki 1053 外部解析由回环出口租约控制，失败不回退国内 DNS。旧 NAT 流需要重试，既有 Fake-IP 缓存需要刷新；真实网络的现有连接无法保证无需中断。恢复健康后自动同步。
+- standalone：不读取 Nikki 生效代理规则、不写 Nikki UCI、不重启 Nikki；MosDNS 独立分流。默认禁止未授权的外国直连 DNS（未知/国外返回 SERVFAIL）。可显式授权独立 Google/Cloudflare DoH，真实查询出口不隐藏，取决于网络可达性；不提供通用 DoH 防绕过，仅限制内部端口。切换模式需先恢复，再保存预检和部署。
+- 保持 Nikki 自有 DNS 劫持关闭；standalone 不修改 Nikki，发现冲突要求用户自行处理。支持原版 MosDNS 53/dnsmasq 0 起始布局，接管后 dnsmasq 5354 仅本地解析。公共 PTR 暂不支持。
 
-CLI:
-- tgeek-dns integration-status
-- tgeek-dns integration-check
-- tgeek-dns integration-update
-- tgeek-dns integration-update --source awa
-- tgeek-dns integration-update --source youtube
-- tgeek-dns integration-ads-rollback --source awa
+## CDN / DIRECT
+- 新增用户已验证的 CDN 域名列表，不按品牌笼统直连。Apple 基础域名或原版 Apple GeoSite 使用独立阿里 DoH，不使用 114。
+- CDN 模式（默认）：5335 DIRECT 未知域名走国内 DNS，保留地区 CDN；显式国外规则、原版灰名单走独立真实记录通道。
+- 隐私模式：5335 未知域名同样走真实记录保护通道。真实 DoH 通过 Nikki 本机 SOCKS5/mixed 7890；固定国外 DoH IP 直接出站仍被阻断，代理失败不回退。实际代理链依赖 Nikki 自有规则，不能保证与 DNS 代理组相同，需现场验收。绝不转回 1053 Fake-IP；真实记录独立缓存。
+- 强制国内/国外、CDN 规则只决定 DNS；DIRECT 网站本身仍显示真实 IP。只读诊断简单终端 MATCH 兜底策略，提醒但不更改规则。
+- 代理设备与默认绕过仍隔离；linked 绕过设备沿用国内真实 DNS 兼容行为。故障期间两组均走受限入口，国外查询暂停，非自动改为独立直连。
+- 保留原生广告、秋风、YouTube（默认关）、订阅版本/统计及独立下载锁。最近拦截域名、一键白名单、任意应用 DoH 识别尚未实现。
 
-CI: dev/v3.0.0 独立工作流只产生 Actions artifacts，不发布 release。运行单元测试、真实 MosDNS 两版本 loopback fixtures、nftables 隔离测试和 SDK APK/IPK 构建。没有实体 OpenWrt/Nikki 设备验证前不得标为稳定。
+CI: dev/v3.0.0 独立 Actions 产出 APK/IPK 和源码，验证真实 MosDNS 核心/原版补丁 fixture、双栈 nftables、独立模式与 DIRECT 分流。尚未在实体路由器验证，不应作为稳定版。
