@@ -1,35 +1,46 @@
-# TGEEK DNS Engine V2.2 Preview 5 · 2.2.0-r5
+# TGEEK DNS Engine V2.2 Preview 6 · 2.2.0-r6
 
-**预览版，不是生产稳定版。安装不会自动应用联合配置。请先只读自检，再决定是否现场试运行。**
+**现场预览版，保留 r5 双路径与防泄露机制。升级/卸载前先安全恢复；安装不自动应用联合配置。**
 
-[在线安装文档](TGEEK-DNS-Engine-2.2.0-r5-Install.md) · [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.5)
+[在线安装文档](TGEEK-DNS-Engine-2.2.0-r6-Install.md) · [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.6)
 
 ## 下载与在线安装
 
-| 入口 | 版本 |
+| 入口 | 用途 |
 |---|---|
-| [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.5) | 2.2.0-r5 预览版 |
-| [在线安装文档](TGEEK-DNS-Engine-2.2.0-r5-Install.md) | OpenWrt 24/25 |
-| [APK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.5/tgeek-dns-engine-2.2.0-r5-unsigned.apk) | OpenWrt 25 |
-| [IPK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.5/tgeek-dns-engine_2.2.0-r5_all.ipk) | OpenWrt 24 |
-| [构建验证](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/runs/50231201458) | 82 项单测、原生 GeoSite 重生成回归、MosDNS r15、双栈防泄露与发布 |
+| [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.6) | 2.2.0-r6 预览版 |
+| [在线安装文档](TGEEK-DNS-Engine-2.2.0-r6-Install.md) | OpenWrt 24/25 |
+| [APK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.6/tgeek-dns-engine-2.2.0-r6-unsigned.apk) | OpenWrt 25 |
+| [IPK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.6/tgeek-dns-engine_2.2.0-r6_all.ipk) | OpenWrt 24 |
+| [完整构建验证](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/runs/50237325184) | 89 项单测、原生 MosDNS / r15 真实运行、双栈防泄露与发布均通过 |
 
-在现场 LAN 使用 root SSH。升级前必须安全恢复 r4，确认原版服务正常且无残留；安装不会自动应用联合配置。
+升级前务必先从 r5 安全恢复，确认原版 DNS 正常且无残留。现场 LAN root SSH：
 
 ```sh
 (
 set -eu
-URL="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.5/install-online.sh"
-cd "$(mktemp -d /tmp/tgeek-dns-v22-r5.XXXXXX)"
+URL="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.6/install-online.sh"
+cd "$(mktemp -d /tmp/tgeek-dns-v22-r6.XXXXXX)"
 if command -v curl >/dev/null 2>&1; then
   curl -fLsS --connect-timeout 15 --max-time 180 --retry 2 -o install-online.sh "$URL"
 else
   wget -T 180 -O install-online.sh "$URL"
 fi
-echo "b0cf636b6eaf17bbd9e03f288938f2d92be5747f4e1d24919c62df70f02ae213  install-online.sh" | sha256sum -c -
+echo "56e0188183e7324d57ff8f72987629698211650ebab176925893b863ed43888a  install-online.sh" | sha256sum -c -
 sh install-online.sh
 )
 ```
+
+## r6 定向增强
+
+- 原版 MosDNS 单进程、Nikki MAC 与网站规则保持不变。原版 MosDNS 使用自己的自定义配置模式；原版 LuCI 源码不修改，但部分预设选项会隐藏。TGEEK 独立提供上游、代理组、并发、国内缓存容量/持久化、TTL 限制、国内 IPv4 优先及日志级别设置。配置需安全恢复后保存并重新部署；默认保持 r5 行为，IPv4 优先关闭，TTL 不限制。
+- Nikki 默认引导和节点域名解析使用阿里固定 IP HTTPS 223.5.5.5 / 223.6.6.6，节点解析指定 DIRECT；不配置明文回退。预检及应用前验证两端 TLS 证书和真实 DoH 应答，失败阻断；应用健康检查必须获得真实外国 TXT 记录，不只检查 Fake-IP。预检不能证明 WAN 实际出口。
+- 原生 MosDNS Prometheus 路径计数：国内缓存/解析（包括 DDNS）、国外转发、DIRECT 回流入口。进程重启清零，DIRECT 与国内计数可重叠、包括诊断请求，不等同上游请求或网络包数。
+- 可选 25 秒真实 WAN 出站观察：检测主路由表默认接口的明文 53、853、已知国内/国外固定 DoH IP:443，IPv4/IPv6 单独显示。需本机 tcpdump，缺失不自动安装。仅返回计数，不保留查询名/原始包；无流量/采样受限不能判断。已知国外 DoH 直出或 53/853 被观察到时提示核查；其他应用 DoH/VPN、策略路由、多 WAN 和真实代理隧道内部 DNS 仍需验证。
+- IPv6 DNS 入口探测、默认路由及国内 AAAA 对应 TCP 443 握手；实际终端 IPv6 代理出口和泄露仍需现场测试。
+- 新增只读恢复预检，检查备份摘要、管理文件/字段、Nikki DNS 节点及未提交修改；保护原版规则源设置不被静默变更。拒绝强制覆盖冲突，保留备份和原始规则；分类丢失时沿用 r5 fail-closed。原生广告拦截、自定义名单、广告订阅与更新保留。
+
+SSH：`tgeek-dns integration-audit`（25 秒），`tgeek-dns integration-restore-check`（只读恢复预检），`tgeek-dns integration-diagnose`（DNS/IPv6 自检）。
 
 ## r5 原版 GeoSite 规则生命周期修复
 
