@@ -22,6 +22,7 @@ def emit(data):
     print(json.dumps(data,ensure_ascii=False,separators=(",",":")))
 
 def get(path, default=None):
+    if path.is_symlink():return default
     try:return e.load(path)
     except (OSError,ValueError):return default
 
@@ -59,6 +60,7 @@ def display_plan(p):
                                   "restart_mosdns","restart_nikki","package_manager","whitelist_rows","cron_rows")}
 
 def status():
+    ensure_base()
     j=job_state()
     p=display_plan(get(BASE/"migration-plan.json"))
     r=get(BASE/"migration-result.json")

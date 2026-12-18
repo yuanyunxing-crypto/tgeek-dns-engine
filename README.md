@@ -1,6 +1,8 @@
-# TGEEK DNS Engine V2.1 · Preview 2
+# TGEEK DNS Engine V2.1 · Preview 2.1
 
-独立重构，软件包版本 **2.1.0-r2**，GitHub 预发行版标签 `v2.1.0-preview.2`。目标是 OpenWrt 25.12.6 x86/64（APKv3），兼容 OpenWrt 24.10（IPK）。实际路由器验收仍待完成。此版本严格隔离测试，不是生产切换版。
+独立重构，软件包版本 **2.1.0-r3**，GitHub 预发行版标签 `v2.1.0-preview.2.1`。目标是 OpenWrt 25.12.6 x86/64（APKv3），兼容 OpenWrt 24.10（IPK）。实际路由器验收仍待完成。此版本严格隔离测试，不是生产切换版。
+
+**Preview 2.1 / r3 安全修订：** LuCI 状态读取前强制校验 root 私有状态目录，拒绝符号链接；替代 Preview 2 / r2，请勿安装旧预览包。
 
 ## 新架构
 
@@ -40,9 +42,9 @@ OpenWrt 25.12（apk）：
 
 ```sh
 cd /tmp
-sha256sum tgeek-dns-engine-2.1.0-r2-unsigned.apk
+sha256sum tgeek-dns-engine-2.1.0-r3-unsigned.apk
 # 对照 Release SHA256SUMS，确认匹配后：
-apk add --allow-untrusted ./tgeek-dns-engine-2.1.0-r2-unsigned.apk
+apk add --allow-untrusted ./tgeek-dns-engine-2.1.0-r3-unsigned.apk
 tgeek-dns version
 /etc/init.d/rpcd restart
 ```
@@ -51,9 +53,9 @@ OpenWrt 24.10（opkg）：
 
 ```sh
 cd /tmp
-sha256sum tgeek-dns-engine_2.1.0-r2_all.ipk
+sha256sum tgeek-dns-engine_2.1.0-r3_all.ipk
 # 对照 Release SHA256SUMS 后：
-opkg install /tmp/tgeek-dns-engine_2.1.0-r2_all.ipk
+opkg install /tmp/tgeek-dns-engine_2.1.0-r3_all.ipk
 tgeek-dns version
 /etc/init.d/rpcd restart
 ```
@@ -112,6 +114,6 @@ bash scripts/fetch-sdk.sh /tmp/openwrt-sdk
 sudo env APK_TOOL=/tmp/openwrt-sdk/staging_dir/host/bin/apk bash scripts/build-apk.sh dist
 ```
 
-本地 32 项单元测试（含迁移、备份校验、精确清理、回滚、RPC 权限）和 IPK 归档结构检查已通过。APK 和上游 MosDNS 内核 smoke 由 GitHub Actions 实际执行；发布状态以该分支 CI / Release 为准。路由器的生产切换并未验收。
+本地 34 项单元测试（含迁移、备份校验、精确清理、回滚、RPC 权限）和 IPK 归档结构检查已通过。APK 和上游 MosDNS 内核 smoke 由 GitHub Actions 实际执行；发布状态以该分支 CI / Release 为准。路由器的生产切换并未验收。
 
 参考：[MosDNS v5](https://github.com/IrineSistiana/mosdns/tree/v5.3.4)、[Mihomo DNS 配置](https://wiki.metacubex.one/en/config/dns/)、[OpenWrt 25.12.6 SDK](https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/)、[OpenWrt 24.10 ipkg-build](https://github.com/openwrt/openwrt/blob/openwrt-24.10/scripts/ipkg-build)。

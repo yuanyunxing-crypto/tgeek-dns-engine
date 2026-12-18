@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TGEEK DNS Engine 2.1.0-r2 — isolated preview, no production writes."""
+"""TGEEK DNS Engine 2.1.0-r3 — isolated preview, no production writes."""
 import argparse
 import contextlib
 import fcntl
@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "2.1.0-r2"
+VERSION = "2.1.0-r3"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")

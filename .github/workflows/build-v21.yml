@@ -2,7 +2,7 @@ name: Build TGEEK DNS Engine V2.1 Preview
 on:
   workflow_dispatch:
   push:
-    branches: ['release/v2.1.0-preview.2']
+    branches: ['release/v2.1.0-preview.2.1']
 permissions:
   contents: read
 jobs:
@@ -62,26 +62,26 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" dist
       - name: Source and checksums
         run: |
-          git archive --format=tar.gz --prefix=tgeek-dns-engine-2.1.0-r2/ HEAD > dist/TGEEK-DNS-Engine-2.1.0-r2-source.tar.gz
+          git archive --format=tar.gz --prefix=tgeek-dns-engine-2.1.0-r3/ HEAD > dist/TGEEK-DNS-Engine-2.1.0-r3-source.tar.gz
           cd dist
           sha256sum *.apk *.ipk *.tar.gz *.txt > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: tgeek-dns-engine-2.1.0-r2
+          name: tgeek-dns-engine-2.1.0-r3
           path: dist/
           if-no-files-found: error
           retention-days: 30
   publish:
     needs: [runtime-smoke, packages]
-    if: github.ref == 'refs/heads/release/v2.1.0-preview.2'
+    if: github.ref == 'refs/heads/release/v2.1.0-preview.2.1'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: tgeek-dns-engine-2.1.0-r2
+          name: tgeek-dns-engine-2.1.0-r3
           path: dist
       - name: Publish non-production prerelease
         env:
@@ -89,11 +89,11 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS)
-          if gh release view v2.1.0-preview.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view v2.1.0-preview.2.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; do not overwrite an existing published build."
             exit 1
           fi
-          gh release create v2.1.0-preview.2 dist/* \
+          gh release create v2.1.0-preview.2.1 dist/* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "TGEEK DNS Engine V2.1 Preview 2" \
+            --title "TGEEK DNS Engine V2.1 Preview 2.1" \
             --notes 'Independent LuCI + conservative legacy migration preview. Explicit scan and confirmation required. CI includes migration logic/rollback tests, MosDNS v5.3.4 isolated runtime smoke, official SDK checksum and package verification. Production activation remains disabled pending router acceptance. OpenWrt 25.12 APK and 24.10 IPK; unsigned APK requires per-install trust override.'

@@ -108,6 +108,16 @@ class MigrationTest(unittest.TestCase):
         self.assertFalse(rpc.start({"action":"shell","confirm":True})["ok"])
         self.assertFalse(rpc.start({"action":"apply","confirm":False})["ok"])
         self.assertFalse(rpc.start({"action":"rollback","confirm":"true"})["ok"])
+    def test_rpc_status_rejects_symlink_base(self):
+        with tempfile.TemporaryDirectory() as t:
+            base=pathlib.Path(t)/"state";base.symlink_to(t,target_is_directory=True)
+            with patch.object(rpc,"BASE",base):
+                with self.assertRaises((e.Blocked,OSError)):rpc.status()
+    def test_rpc_get_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as t:
+            target=pathlib.Path(t)/"private";target.write_text('{"secret":true}')
+            link=pathlib.Path(t)/"link";link.symlink_to(target)
+            self.assertIsNone(rpc.get(link))
     def test_luci_acl_has_no_wildcard_access(self):
         root=LIB.parents[2]
         acl=json.loads((root/"usr/share/rpcd/acl.d/luci-app-tgeek-dns-engine.json").read_text())
