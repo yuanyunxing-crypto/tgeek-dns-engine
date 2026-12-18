@@ -1,37 +1,47 @@
-# TGEEK DNS Engine V2.2 Preview 4 · 2.2.0-r4
+# TGEEK DNS Engine V2.2 Preview 5 · 2.2.0-r5
 
 **预览版，不是生产稳定版。安装不会自动应用联合配置。请先只读自检，再决定是否现场试运行。**
 
-[在线安装文档](TGEEK-DNS-Engine-2.2.0-r4-Install.md) · [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.4)
+[在线安装文档](TGEEK-DNS-Engine-2.2.0-r5-Install.md) · [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.5)
 
 ## 下载与在线安装
 
 | 入口 | 版本 |
 |---|---|
-| [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.4) | 2.2.0-r4 预览版 |
-| [在线安装文档](TGEEK-DNS-Engine-2.2.0-r4-Install.md) | OpenWrt 24/25 |
-| [APK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.4/tgeek-dns-engine-2.2.0-r4-unsigned.apk) | OpenWrt 25 |
-| [IPK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.4/tgeek-dns-engine_2.2.0-r4_all.ipk) | OpenWrt 24 |
-| [构建验证](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/runs/50229292602) | 78 项单测、原版 MosDNS r15、双栈真实 nft 数据包防泄露测试、双格式构建及发布 |
+| [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.5) | 2.2.0-r5 预览版 |
+| [在线安装文档](TGEEK-DNS-Engine-2.2.0-r5-Install.md) | OpenWrt 24/25 |
+| [APK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.5/tgeek-dns-engine-2.2.0-r5-unsigned.apk) | OpenWrt 25 |
+| [IPK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.5/tgeek-dns-engine_2.2.0-r5_all.ipk) | OpenWrt 24 |
+| [构建验证](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/runs/50231201458) | 82 项单测、原生 GeoSite 重生成回归、MosDNS r15、双栈防泄露与发布 |
 
-在现场 LAN 使用 root SSH。升级前必须安全恢复 r3，确认原版服务正常且无残留；安装不会自动应用联合配置。
+在现场 LAN 使用 root SSH。升级前必须安全恢复 r4，确认原版服务正常且无残留；安装不会自动应用联合配置。
 
 ```sh
 (
 set -eu
-URL="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.4/install-online.sh"
-cd "$(mktemp -d /tmp/tgeek-dns-v22-r4.XXXXXX)"
+URL="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.5/install-online.sh"
+cd "$(mktemp -d /tmp/tgeek-dns-v22-r5.XXXXXX)"
 if command -v curl >/dev/null 2>&1; then
   curl -fLsS --connect-timeout 15 --max-time 180 --retry 2 -o install-online.sh "$URL"
 else
   wget -T 180 -O install-online.sh "$URL"
 fi
-echo "34a4116b7f7f184bd7f1133edc3ad06c6a74f61539d20eb0be63ac14aa6437e7  install-online.sh" | sha256sum -c -
+echo "b0cf636b6eaf17bbd9e03f288938f2d92be5747f4e1d24919c62df70f02ae213  install-online.sh" | sha256sum -c -
 sh install-online.sh
 )
 ```
 
-## r4 严格 DNS 防泄露（现场预览）
+## r5 原版 GeoSite 规则生命周期修复
+
+现场 r3/r4 在切换原生自定义配置时发生 `geosite_apple.txt: no such file or directory`。原版 `mosdns.uc v2dat_dump` 删除临时 geo*.txt 后，自定义模式只默认生成 cn 等基础类别，其他类别必须通过原生 geosite_tags 列表指定。
+
+- 未启用 Apple 优化时不加载未使用的 Apple 集合；启用时要求其原始规则存在。
+- 从保留的原生规则文件实际路径推导必要的自定义 GeoSite 标签，例如 apple、category-ads-all。保留已有标签，使用原版导出机制在每次启动重新生成，回退恢复原选项及标量/列表类型。不会复制旧规则或写入空占位文件。
+- 预检验证原版规则文件、受支持的原生导出脚本和数据库，启动后重新验证依赖。识别不支持的临时文件时阻断部署。
+- 保留回退前的关键 MosDNS 启动日志，健康检查报告实际 DNS 响应状态和服务状态。r4 防泄露规则保持不变。
+- 真实 MosDNS 测试模拟自定义模式删除/再生成临时文件，检查 Apple 与原版广告规则仍然生效。实际 OpenWrt 设备仍需试运行验收。
+
+## 严格 DNS 防泄露（现场预览）
 
 - 原版 MosDNS 保持运行：绕过设备 DNS 53 全部真实国内解析；代理设备 DNS 53 由已核验 Nikki MAC 分类重定向到同一原生 MosDNS 5533，广告/自定义规则先执行，已知国内域名共享国内缓存，国外进入 Nikki 1053；Nikki DIRECT 使用 5335 国内终止入口。
 - 受保护接口的外部 TCP/UDP 53、853 和直访内部 DNS 端口全部阻断，不强制将外部 DNS 重定向。Google/Cloudflare 标准固定解析 IP 的 IPv4/IPv6 443 同样阻断；应用必须使用路由器 DNS。路由器直接连接配置中的两处外国 DoH 地址 443 会被阻断，指定国外代理组必须能够实际转发。
@@ -79,7 +89,7 @@ r4 在防护规则完整的受保护接口内，租约到期时阻断 DNS；不�
 
 ## 安装与安全流程
 
-[在线安装文档](TGEEK-DNS-Engine-2.2.0-r4-Install.md)；安装不会自动迁移、应用或启用，APK 未签名仅本次允许。旧 V2.1 必须已经回退，禁止直接升级活动事务；通过在线安装入口检查。
+[在线安装文档](TGEEK-DNS-Engine-2.2.0-r5-Install.md)；安装不会自动迁移、应用或启用，APK 未签名仅本次允许。旧 V2.1 必须已经回退，禁止直接升级活动事务；通过在线安装入口检查。
 
 1. 现场 LAN 管理入口：先 `tgeek-dns integration-check`。有旧补丁先 `tgeek-dns migrate --dry-run` 明确确认迁移。原生联合配置启用后不执行旧补丁迁移。严格预检会阻断未支持布局、IP ACL、原生 DNS 端口冲突、不能验证的 Nikki 出口或 ACL。
 2. LuCI 服务 → TGEEK DNS Engine，保存配置（默认缓存、国外组也可不修改），再进行预检；确认应用五分钟试运行。CLI `tgeek-dns integration-apply`。
