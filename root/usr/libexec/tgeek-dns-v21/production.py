@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Explicit dual-path takeover, using Nikki's native per-device DNS ACL."""
 import argparse
+import http.client
 import ipaddress
 import json
 import os
@@ -152,21 +153,81 @@ def local_suffixes():
 def policy(suffixes):
     return {k:[LOCAL] for k in ["geosite:cn"]+["+."+s for s in suffixes]}
 
+PROXY_TYPES = frozenset(("shadowsocks","shadowsocksr","ss","ssr","vmess","vless","trojan",
+                         "hysteria","hysteria2","tuic","socks5","http","wireguard","ssh","snell",
+                         "anytls","mieru","masque","juicity","shadowtls"))
+GROUP_TYPES = frozenset(("selector","fallback","urltest","loadbalance"))
+DENIED = frozenset(("direct","reject","rejectdrop","pass","compatible","relay","unknown",""))
+
+def proxy_type(obj):
+    return str(obj.get("type","")).lower().replace("-","") if isinstance(obj,dict) else ""
+
+def provider_index(payload):
+    """Index exact names, retaining duplicates instead of silently overriding them."""
+    providers=payload.get("providers")
+    if not isinstance(providers,dict):raise ValueError("invalid provider API")
+    nodes={}
+    for provider in providers.values():
+        if not isinstance(provider,dict) or "proxies" not in provider:
+            raise ValueError("invalid provider record")
+        entries=provider["proxies"]
+        # A nil Go slice can serialize to null for an empty/unloaded provider.
+        if entries is None:continue
+        if not isinstance(entries,list):raise ValueError("invalid provider record")
+        for node in entries:
+            if not isinstance(node,dict) or not isinstance(node.get("name"),str) or not node["name"]:
+                raise ValueError("invalid provider node")
+            nodes.setdefault(node["name"],[]).append(node)
+    return nodes
+
+def proxy_report(records,name,providers=None):
+    """Resolve selected group paths; unknown, conflicting or non-proxy leaves fail closed."""
+    if not isinstance(records,dict):raise ValueError("invalid proxy API")
+    chain=[]; providers=providers or {}; budget=4096
+    def walk(n,seen):
+        nonlocal budget
+        budget-=1
+        if not isinstance(n,str) or not n:return "invalid_selection"
+        if n in seen:return "cycle"
+        if budget<0 or len(seen)>=32:return "limit"
+        current=records.get(n)
+        candidates=providers.get(n,[])
+        source="controller" if current is not None else "provider"
+        if current is None:
+            if not candidates:
+                if len(chain)<32:chain.append({"name":n[:160],"type":"未找到","source":"missing"})
+                return "missing"
+            current=candidates[0]
+        typ=proxy_type(current)
+        # Some providers expose compatible copies of static nodes. Permit only equivalent
+        # known protocol leaves (all safe), never overwrite a static group with a provider node.
+        if candidates and (any(proxy_type(c)!=typ for c in candidates) or
+                           (typ in PROXY_TYPES and any(c.get("now") or c.get("all") for c in candidates))):
+            return "ambiguous"
+        if len(chain)<32:chain.append({"name":n[:160],"type":str(current.get("type",""))[:64] if isinstance(current,dict) else "",
+                                       "source":source})
+        if typ in DENIED or n.upper() in ("DIRECT","REJECT","REJECT-DROP","PASS","COMPATIBLE"):return "non_proxy"
+        if not isinstance(current,dict):return "unknown_type"
+        if typ in GROUP_TYPES:
+            if source!="controller":return "unknown_type"
+            if typ=="loadbalance":
+                options=current.get("all")
+                if not isinstance(options,list) or not options:return "invalid_selection"
+                for option in options:
+                    err=walk(option,seen|{n})
+                    if err:return err
+                return None
+            selected=current.get("now")
+            if not isinstance(selected,str) or not selected:return "invalid_selection"
+            return walk(selected,seen|{n})
+        if typ not in PROXY_TYPES or current.get("now") or current.get("all"):return "unknown_type"
+        return None
+    reason=walk(name,set())
+    return {"ok":reason is None,"reason":reason or "verified","chain":chain}
+
 def proxy_leaf_ok(records,name,seen=None):
-    seen=set() if seen is None else set(seen)
-    if name in seen or name not in records:return False
-    seen.add(name)
-    obj=records[name]
-    typ=str(obj.get("type","")).lower().replace("-","")
-    if typ in ("direct","reject","rejectdrop","pass","compatible","relay","unknown",""):
-        return False
-    if obj.get("all") or obj.get("now"):
-        if typ=="loadbalance":
-            return bool(obj.get("all")) and all(proxy_leaf_ok(records,x,seen) for x in obj["all"])
-        return bool(obj.get("now")) and proxy_leaf_ok(records,obj["now"],seen)
-    return typ in ("shadowsocks","shadowsocksr","ss","ssr","vmess","vless","trojan","hysteria",
-                   "hysteria2","tuic","socks5","http","wireguard","ssh","snell","anytls","mieru",
-                   "masque","juicity","shadowtls")
+    # Retain the original helper's interface for diagnostics.
+    return False if seen and name in seen else proxy_report(records,name)["ok"]
 
 def local_controller(runtime):
     raw=runtime.get("external-controller")
@@ -182,21 +243,51 @@ def local_controller(runtime):
     if host not in e.local_addresses():raise e.Blocked("Nikki 控制器不是已确认的路由器本机地址")
     return ("http://["+host+"]" if ":" in host else "http://"+host)+":"+str(port)
 
-def group_ok(runtime,group):
+VERIFY_MESSAGES = {
+    "verified":"已核验所选代理组的节点类型（不代表实际 WAN 出口已验证）",
+    "missing":"当前选择的节点不在普通代理或订阅提供者列表中",
+    "ambiguous":"同名代理节点的类型冲突，无法安全确定实际出口",
+    "non_proxy":"当前选择含 DIRECT、REJECT 或其他非代理出口",
+    "unknown_type":"当前选择的节点或代理组类型未知/不受支持",
+    "invalid_selection":"代理组当前选择为空或格式异常",
+    "cycle":"代理组选择链存在循环",
+    "limit":"代理选择链超过安全检查上限",
+    "controller_error":"无法读取本机 Mihomo 控制器代理列表（检查地址、认证及服务）",
+    "providers_error":"无法读取本机 Mihomo 订阅提供者列表（检查控制器及订阅状态）",
+}
+
+def group_report(runtime,group):
+    stage="controller_error"
     try:
         base=local_controller(runtime)
         h={}
         secret=runtime.get("secret")
         if secret:h["Authorization"]="Bearer "+str(secret)
-        op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        # Refuse redirects to avoid leaking auth to another host.
+        # Never use environment proxies or follow redirects with controller credentials.
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self,*args,**kwargs):return None
         op=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-        with op.open(urllib.request.Request(base+"/proxies",headers=h),timeout=4) as response:
-            data=json.loads(response.read(4_000_000))
-        return proxy_leaf_ok(data.get("proxies",{}),group)
-    except (OSError,ValueError,e.Blocked,AttributeError,TypeError):return False
+        def read_api(path):
+            with op.open(urllib.request.Request(base+path,headers=h),timeout=4) as response:
+                raw=response.read(16_000_001)
+            if len(raw)>16_000_000:raise ValueError("controller response too large")
+            data=json.loads(raw)
+            if not isinstance(data,dict):raise ValueError("invalid controller response")
+            return data
+        records=read_api("/proxies").get("proxies")
+        if not isinstance(records,dict):raise ValueError("invalid proxy API")
+        # The provider API also includes compatible copies of static nodes. Inspect it
+        # even when the ordinary list resolves, so conflicting names cannot pass.
+        stage="providers_error"
+        providers=provider_index(read_api("/providers/proxies"))
+        report=proxy_report(records,group,providers)
+    except (OSError,ValueError,e.Blocked,AttributeError,TypeError,http.client.HTTPException):
+        report={"ok":False,"reason":stage,"chain":[]}
+    report["message"]=VERIFY_MESSAGES[report["reason"]]
+    return report
+
+def group_ok(runtime,group):
+    return group_report(runtime,group)["ok"]
 
 def runtime_fingerprint(runtime):
     return m.canonical({k:runtime.get(k) for k in ("rules","rule-providers","proxy-groups","proxies","proxy-providers")})
@@ -245,7 +336,10 @@ def preflight():
         runtime=rt(); dns=runtime.get("dns") or {}
         out["groups"]=groups(runtime)
         if out["group"] not in out["groups"]:b.append("选择的代理组不存在")
-        elif not group_ok(runtime,out["group"]):b.append("无法确认所选代理组实际为代理出口（检查控制器和当前节点，不能是 DIRECT）")
+        else:
+            verification=group_report(runtime,out["group"])
+            out["proxy_verification"]=verification
+            if not verification["ok"]:b.append("代理出口核验失败："+verification["message"])
         if dns.get("enhanced-mode")!="fake-ip":b.append("仅支持 Nikki Fake-IP 模式")
         if dns.get("fake-ip-filter-mode","blacklist")!="blacklist":b.append("非 blacklist Fake-IP 过滤模式，拒绝覆盖")
         if dns.get("proxy-server-nameserver-policy"):b.append("已有节点域名专用解析规则，需要人工核对，避免覆盖")
@@ -269,7 +363,9 @@ def preflight():
               "绕过设备的国外域名也走国内 DNS，不使用代理 DNS。代理设备的 DNS 由 Nikki 原生劫持进入 1053。",
               "原 MosDNS 自定义白/灰/黑名单、广告规则与 TTL 改写不自动导入；原始配置保留供恢复。",
               "接管期间请勿调整 Nikki、DHCP、DNS 或网络配置；试运行须使用两类真实终端验证。"])
-    out["plan_id"]=m.canonical(out)
+    # Auto-selection may change to another valid proxy between check and start.
+    # The new preflight still must pass; keep transient choice-chain data out of the plan ID.
+    out["plan_id"]=m.canonical({k:v for k,v in out.items() if k!="proxy_verification"})
     return out
 
 def build_config(privacy,main=53,direct=5335,localport=5354,api=9092,host="[::]"):

@@ -131,6 +131,12 @@ return view.extend({
                     items(prod.rollback_errors,''),
                     pr.ok===false ? E('p',{'class':'tdge-fail'},[pr.message||'操作失败']):E('span'),
                     pp.plan_id ? E('p',{'class':prodBlocked?'tdge-fail':'tdge-positive'},[prodBlocked?'预检存在阻断项':'预检通过，可确认试运行']):E('p',{'class':'tdge-muted'},['先点击预检，获取代理组列表并检查当前网络。']),
+                    pp.proxy_verification ? E('div',{},[
+                        E('p',{'class':pp.proxy_verification.ok?'tdge-positive':'tdge-fail'},[pp.proxy_verification.message]),
+                        E('p',{'class':'tdge-muted'},[(pp.proxy_verification.chain||[]).map(function(v){
+                            return v.name+' ('+v.type+(v.source==='provider'?' · 订阅节点':'')+')';
+                        }).join(' → ')])
+                    ]):E('span'),
                     items(pp.blockers,''),
                     items(pp.warnings,''),
                     pp.acl ? E('p',{},['已启用代理规则：'+pp.acl.lan_proxy_rules+'；绕过规则：'+pp.acl.lan_bypass_rules]):E('span')

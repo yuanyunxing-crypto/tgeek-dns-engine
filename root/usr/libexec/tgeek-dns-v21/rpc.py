@@ -71,7 +71,7 @@ def status():
     production=prod.status()
     pp=get(BASE/"production-plan.json")
     if isinstance(pp,dict):
-        pp={k:pp.get(k) for k in ("group","groups","blockers","warnings","actions","acl","ipv6_hijack","plan_id")}
+        pp={k:pp.get(k) for k in ("group","groups","blockers","warnings","actions","acl","ipv6_hijack","plan_id","proxy_verification")}
     return {"version":e.VERSION,"mode":"dual-path" if production["active"] else "preview-only","production_active":production["active"],"production":production,"production_plan":pp,"production_result":get(BASE/"production-result.json"),"job":j,
             "plan":p,"migration":r,"test":t,"check":c}
 
