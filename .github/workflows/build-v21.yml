@@ -1,8 +1,8 @@
-name: Build TGEEK DNS Engine V2.2 r3 diagnostics (development only)
+name: Build and publish TGEEK DNS Engine V2.2 Preview 3
 on:
   workflow_dispatch:
   push:
-    branches: ['dev/v2.2.0-r3-dns-diagnostics']
+    branches: ['release/v2.2.0-preview.3']
 concurrency:
   group: dns-preview-${{ github.ref }}
   cancel-in-progress: true
@@ -111,3 +111,58 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 30
+  publish:
+    needs: [runtime-smoke, packages]
+    if: github.ref == 'refs/heads/release/v2.2.0-preview.3'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release/v2.2.0-preview.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: tgeek-dns-engine-2.2.0-r3
+          path: dist
+      - name: Publish verified packages to raw online directory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "Superseded build; not publishing"; exit 1; }
+          (cd dist && sha256sum -c SHA256SUMS)
+          if gh release view v2.2.0-preview.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
+          base=release/v2.2.0-preview.3
+          mkdir -p "$base"/{apk,ipk}
+          apk=tgeek-dns-engine-2.2.0-r3-unsigned.apk
+          ipk=tgeek-dns-engine_2.2.0-r3_all.ipk
+          cp "dist/$apk" "$base/apk/"
+          cp "dist/$ipk" "$base/ipk/"
+          grep -F "  $apk" dist/SHA256SUMS > "$base/apk/SHA256SUMS"
+          grep -F "  $ipk" dist/SHA256SUMS > "$base/ipk/SHA256SUMS"
+          (cd "$base/apk" && sha256sum -c SHA256SUMS)
+          (cd "$base/ipk" && sha256sum -c SHA256SUMS)
+          apksha="$(cut -d' ' -f1 "$base/apk/SHA256SUMS")"
+          ipksha="$(cut -d' ' -f1 "$base/ipk/SHA256SUMS")"
+          sed -e "s/@APK_SHA@/$apksha/g" -e "s/@IPK_SHA@/$ipksha/g" scripts/install-online.template.sh > install-online.sh
+          sh -n install-online.sh
+          chmod 755 install-online.sh
+          sha256sum install-online.sh > install-online.sh.sha256
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$base" install-online.sh install-online.sh.sha256
+          git commit -m "Publish verified Preview 3 raw packages [skip ci]"
+          git push origin HEAD:release/v2.2.0-preview.3
+
+      - name: Publish non-production prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          sha256sum -c install-online.sh.sha256
+          gh release create v2.2.0-preview.3 dist/* install-online.sh install-online.sh.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "TGEEK DNS Engine V2.2 Preview 3" \
+            --notes '2.2.0-r3: read-only LuCI and CLI DNS pathway diagnostics, explicit loop graph, original native MosDNS / Nikki DNS probes, non-Fake-IP TXT probe, stale MAC sync warning, exact residual nftables rollback cleanup and last failure record. CI verifies real isolated nftables cleanup plus local MosDNS fixtures. Online install checks historical transaction state and clean rollback even when r2 was uninstalled; missing APK dependencies use trusted feeds. No automatic activation. Real WAN egress, DIRECT live connection and client DNS leak checks still require on-site validation; MAC expiry fallback risk remains. Unsigned preview APK and OpenWrt 24 IPK.'
