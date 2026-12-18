@@ -17,7 +17,7 @@ def nft(text):
 # Refuse to touch an existing fw4 table, even in a namespace.
 p=subprocess.run(["nft","list","table","inet","fw4"],capture_output=True)
 assert p.returncode != 0,"Refusing to touch an existing fw4 table"
-nft("table inet fw4 {\n"+n.FW_TEXT+"\nchain unrelated_fixture { counter; }\n}\n")
+nft("table inet fw4 {\n"+n.firewall_text(["br-lan"])+"\nchain unrelated_fixture { counter; }\n}\n")
 run=e.run
 def wrap(args,*a,**kw):
     if args==["fw4","print"]:
@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(n,"INCLUDE",pathlib.Path
     except e.Blocked:pass
     assert set(n.fw_objects())==set(n.FW_NAMES)
     # Model the observed company-router state after fw4 reload.
-    nft("flush chain inet fw4 tdge22_dns_classify\nflush chain inet fw4 tdge22_dns_input\n")
+    nft("".join("flush chain inet fw4 "+c+"\n" for c in n.FW_CHAINS))
     n.cleanup_fw_residue(j)
     assert n.fw_objects()==[]
     data=json.loads(run(["nft","-j","list","chain","inet","fw4","unrelated_fixture"]))
