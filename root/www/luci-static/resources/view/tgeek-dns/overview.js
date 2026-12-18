@@ -4,163 +4,130 @@
 'require ui';
 'require poll';
 
-var getStatus = rpc.declare({ object: 'tgeek-dns', method: 'status', expect: { '': {} } });
-var startJob = rpc.declare({ object: 'tgeek-dns', method: 'start', params: [ 'action', 'confirm', 'group' ], expect: { '': {} } });
+var readStatus = rpc.declare({object:'tgeek-dns',method:'status',expect:{'':{}}});
+var startJob = rpc.declare({object:'tgeek-dns',method:'start',params:['action','confirm','group','settings'],expect:{'':{}}});
+function div(cls, children){return E('div',{'class':cls},children);}
+function btn(label,fn,primary){return E('button',{'type':'button','class':'btn cbi-button '+(primary?'cbi-button-action':'cbi-button-neutral'),'click':fn},[label]);}
+function card(title,children){return div('td22-card',[E('h3',{},[title])].concat(children));}
+function lines(rows){return Array.isArray(rows)&&rows.length?E('ul',{},rows.map(function(x){return E('li',{},[String(x)]);})):E('span');}
+function kv(k,v){return div('td22-kv',[E('span',{},[k]),E('strong',{},[String(v)])]);}
+function field(label,node,help){return div('td22-field',[E('label',{},[label]),node,help?E('small',{},[help]):E('span')]);}
+function statusName(s){return {inactive:'未配置',applying:'应用中',trial:'试运行',committed:'联合运行',rolled_back:'已恢复',rolling_back:'恢复中',rollback_failed:'恢复不完整',running:'运行中',success:'成功',failed:'失败',interrupted:'中断'}[s]||s||'未执行';}
 
-function items(values, empty) {
-    if (!Array.isArray(values) || !values.length)
-        return E('p', { 'class': 'tdge-muted' }, [ empty ]);
-    return E('ul', { 'class': 'tdge-list' }, values.map(function(v) { return E('li', {}, [ String(v) ]); }));
-}
-function section(title, children) {
-    return E('div', { 'class': 'tdge-card' }, [ E('h3', {}, [ title ]) ].concat(children));
-}
-function statusLabel(s) {
-    return ({ running:'运行中', success:'成功', failed:'失败', interrupted:'中断', committed:'迁移成功',
-              rolled_back:'已回滚', trial:'试运行', inactive:'未接管', applying:'接管中', rolling_back:'恢复中', rollback_failed:'回滚不完整', no_changes:'无须清理' })[s] || s || '未执行';
-}
-function button(label, handler, disabled, primary) {
-    return E('button', { 'type': 'button', 'class': 'btn cbi-button ' + (primary ? 'cbi-button-action' : 'cbi-button-neutral'),
-        'disabled': disabled ? 'disabled' : null, 'click': handler }, [ label ]);
-}
 return view.extend({
-    handleSaveApply: null,
-    handleSave: null,
-    handleReset: null,
-
-    load: function() { return getStatus(); },
-
-    render: function(data) {
-        var self = this;
-        var body = E('div', { 'class': 'tdge-body' });
-        var style = E('style', {}, [
-            '.tdge-body{display:grid;gap:12px}.tdge-card{border:1px solid var(--border-color,#d5d9e0);border-radius:10px;padding:16px;min-width:0}',
-            '.tdge-card h3{margin:0 0 12px;color:inherit;font-size:16px}.tdge-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px}',
-            '.tdge-tile{border:1px solid var(--border-color,#d5d9e0);border-radius:8px;padding:12px;overflow-wrap:anywhere}.tdge-muted{opacity:.76}',
-            '.tdge-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.tdge-list{padding-left:1.4em;overflow-wrap:anywhere}',
-            '.tdge-positive{color:#16834a;font-weight:600}.tdge-warning{color:#e07b21;font-weight:600}.tdge-fail{color:#bd3434;font-weight:600}',
-            '.tdge-tests{display:grid;gap:6px}.tdge-row{display:flex;justify-content:space-between;gap:12px;align-items:center;border-bottom:1px solid var(--border-color,#e1e5ea);padding:7px 0}'
-        ]);
-        function notify(msg) { ui.addNotification(null, E('p', {}, [ msg ])); }
-        var lastRender = null;
-        function refresh(d) {
-            d = d || {};
-            var signature = JSON.stringify(d) + String(self.starting === true);
-            if (signature === lastRender) return;
-            lastRender = signature;
-            var j = d.job || {}, plan = d.plan || {}, m = d.migration || {}, t = d.test || {}, c = d.check || {};
-            var busy = j.state === 'running' || self.starting === true;
-            var prod = d.production || {}, pp = d.production_plan || {}, pr = d.production_result || {};
-            var prodBusy = !!prod.active || ['applying','rolling_back','rollback_failed'].indexOf(prod.state) >= 0;
-            var prodBlocked = Array.isArray(pp.blockers) && pp.blockers.length > 0;
-            var ready = !!pp.plan_id && !prodBlocked && !prodBusy && !busy;
-            var canStop = (prod.state === 'trial' || prod.state === 'committed') && !busy;
-            var names = (Array.isArray(pp.groups) ? pp.groups.slice() : []);
-            if (prod.group && names.indexOf(prod.group)<0) names.unshift(prod.group);
-            if (!self.selectedGroup || names.indexOf(self.selectedGroup)<0) self.selectedGroup=prod.group;
-            var selection = E('select', {'class':'cbi-input-select', 'disabled': (busy || prodBusy || names.length<2) ? 'disabled':null,
-                'change':function(ev){self.selectedGroup=ev.target.value;}}, names.map(function(n){
-                    return E('option', {'value':n,'selected': n===self.selectedGroup?'selected':null}, [n]);
-                }));
-            var blocked = Array.isArray(plan.blockers) && plan.blockers.length > 0;
-            var canApply = !!plan.plan_id && !blocked && !plan.no_changes && !busy && !prodBusy;
-            var canRollback = m.state === 'committed' && !busy && !prodBusy;
-            function launch(action, confirm, group) {
-                if (self.starting) return;
-                self.starting = true;
-                return startJob(action, confirm === true, group || '').then(function(r) {
-                    if (!r.ok) notify(r.message || '无法启动操作');
-                }).catch(function(err) { notify('操作请求失败，请检查 RPC 服务。'); })
-                .finally(function() { self.starting = false; return getStatus().then(refresh); });
+    handleSaveApply:null,handleSave:null,handleReset:null,
+    load:function(){return readStatus();},
+    render:function(initial){
+        var data=initial||{}, self=this, pending=false, dynamic=div('td22-dynamic',[]), jobbar=div('td22-job',[]);
+        var buttons={}, inputs={}, groups=[];
+        var style=E('style',{},['.td22-wrap{display:grid;gap:12px}.td22-card{border:1px solid var(--border-color,#d5d9e0);border-radius:9px;padding:15px;min-width:0}.td22-card h3{margin:0 0 12px;font-size:16px}.td22-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}.td22-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.td22-kv{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border-color,#d5d9e0);overflow-wrap:anywhere}.td22-field{display:grid;gap:6px;align-content:start}.td22-field small{opacity:.76}.td22-field textarea{width:100%;min-height:100px;resize:vertical;box-sizing:border-box}.td22-field select,.td22-field input[type=number]{max-width:100%}.td22-good{color:#16834a;font-weight:600}.td22-bad{color:#bd3434;font-weight:600}.td22-warn{color:#bd741c}.td22-job{padding:5px 0}.td22-dynamic{display:grid;gap:12px}']);
+        function msg(t){ui.addNotification(null,E('p',{},[t]));}
+        function launch(action,confirm,payload){
+            if(pending)return;
+            pending=true;refresh(data);
+            return startJob(action,!!confirm,'',payload?JSON.stringify(payload):'').then(function(r){
+                if(!r.ok)msg(r.message||'无法启动任务');
+            }).catch(function(){msg('RPC 请求失败');}).finally(function(){pending=false;return readStatus().then(refresh);});
+        }
+        function ask(action,title,description,payload){
+            ui.showModal(title,[E('p',{},[description]),E('p',{'class':'td22-warn'},['请使用局域网 IP 或现场控制台。操作期间不要调整网络配置。']),div('td22-actions',[btn('取消',ui.hideModal,false),btn('确认',function(){ui.hideModal();launch(action,true,payload);},true)])]);
+        }
+        function act(id,label,fn,primary){var b=btn(label,fn,primary);buttons[id]=b;return b;}
+        function checkBox(){return E('input',{'type':'checkbox'});}
+        function ta(){return E('textarea',{'class':'cbi-input-textarea','rows':5,'spellcheck':'false'});}
+        inputs.group=E('select',{'class':'cbi-input-select'});
+        inputs.cache=E('input',{'class':'cbi-input-text','type':'number','min':1000,'max':100000});
+        inputs.persist=checkBox();inputs.awa=checkBox();inputs.auto=checkBox();inputs.subscriptions=ta();
+        ['allow','block','domestic','foreign'].forEach(function(k){inputs[k]=ta();});
+        function groupOptions(names,value){
+            var list=Array.isArray(names)?names.slice():[];
+            if(value&&list.indexOf(value)<0)list.unshift(value);
+            if(!list.length)list=['🚀 默认代理'];
+            if(JSON.stringify(list)!==JSON.stringify(groups)){
+                groups=list;inputs.group.replaceChildren.apply(inputs.group,list.map(function(n){return E('option',{'value':n},[n]);}));
             }
-            function ask(action, label, desc) {
-                ui.showModal(label, [
-                    E('p', {}, [ desc ]),
-                    E('p', { 'class': 'tdge-warning' }, [ '请使用局域网 IP 或现场控制台；操作期间不要修改网络配置。' ]),
-                    E('div', { 'class': 'right tdge-actions' }, [
-                        button('取消', ui.hideModal, false, false),
-                        button('确认执行', function() { ui.hideModal(); launch(action, true); }, false, true)
-                    ])
-                ]);
-            }
-            var actions = E('div', { 'class': 'tdge-actions' }, [
-                button('扫描旧补丁', function() { launch('scan', false); }, busy || prodBusy, true),
-                button('确认迁移', function() { ask('apply','确认清理旧 DNS 补丁','已通过扫描的操作将先备份后执行，可能短暂重启 MosDNS/Nikki；失败自动回滚。'); }, !canApply, true),
-                button('安全回退', function() { ask('rollback','回退上次迁移','只恢复本次迁移涉及的文件；如迁移后有配置变更，将拒绝覆盖。'); }, !canRollback, false)
-            ]);
-            var planContent = plan.plan_id ? [
-                E('p', { 'class': blocked ? 'tdge-fail' : 'tdge-positive' }, [ blocked ? '存在阻断项，不能自动迁移' : (plan.no_changes ? '没有已知旧补丁需要清理' : '扫描通过，可确认迁移') ]),
-                items(plan.blockers, '无阻断项。'),
-                E('h4', {}, ['计划操作']), items(plan.actions,'无变更。'),
-                E('h4', {}, ['风险提示']), items(plan.warnings,'无额外提示。')
-            ] : [ E('p', { 'class': 'tdge-muted' }, ['先扫描当前路由器。扫描不修改生产 DNS。']) ];
-            var testRows = (t.tests || []).map(function(x) {
-                return E('div', { 'class': 'tdge-row' }, [
-                    E('span', {}, [ String(x.test) ]),
-                    E('span', { 'class': x.passed ? 'tdge-positive' : 'tdge-fail' }, [ x.passed ? '通过' : '失败' ])
-                ]);
-            });
-            body.replaceChildren(
-                section('DNS Engine 状态', [
-                    E('div', { 'class': 'tdge-grid' }, [
-                        E('div', { 'class':'tdge-tile' }, [E('small', {}, ['版本']), E('h4', {}, [d.version || '未连接'])]),
-                        E('div', { 'class':'tdge-tile' }, [E('small', {}, ['运行模式']), E('h4', {}, [d.production_active?'双路径 DNS':'隔离预览'])]),
-                        E('div', { 'class':'tdge-tile' }, [E('small', {}, ['生产接管']), E('h4', {}, [statusLabel(prod.state)])]),
-                        E('div', { 'class':'tdge-tile' }, [E('small', {}, ['后台任务']), E('h4', {}, [statusLabel(j.state)])])
-                    ]),
-                    E('p', { 'class': 'tdge-muted' }, [ j.message || '安装后不会自动改变现有 DNS。' ])
+            if(list.indexOf(value)>=0)inputs.group.value=value;
+        }
+        function fill(){
+            var s=(data.integration||{}).settings||{}, p=data.integration_plan||{};
+            groupOptions(p.groups,s.group||'🚀 默认代理');inputs.cache.value=s.cache_size||16000;
+            inputs.persist.checked=!!s.persistent_cache;inputs.awa.checked=!!s.awa;inputs.auto.checked=!!s.auto_update;
+            inputs.subscriptions.value=(s.subscriptions||[]).join('\n');
+            ['allow','block','domestic','foreign'].forEach(function(k){inputs[k].value=((s.rules||{})[k]||[]).join('\n');});
+        }
+        function collect(){
+            var s={group:inputs.group.value,cache_size:Number(inputs.cache.value),persistent_cache:inputs.persist.checked,
+                awa:inputs.awa.checked,auto_update:inputs.auto.checked,subscriptions:inputs.subscriptions.value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean),rules:{}};
+            ['allow','block','domestic','foreign'].forEach(function(k){s.rules[k]=inputs[k].value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean);});
+            return s;
+        }
+        function refresh(next){
+            data=next||{};var s=data.integration||{}, p=data.integration_plan||{}, m=data.migration||{}, scan=data.plan||{}, j=data.job||{}, sync=s.sync||{}, ads=s.ad_update||{}, met=s.metrics||{};
+            var busy=pending||j.state==='running', active=['trial','committed','applying','rolling_back','rollback_failed'].indexOf(s.state)>=0;
+            var blocked=(p.blockers||[]).length>0, ready=!!p.plan_id&&!blocked&&!active&&!s.old_production_active;
+            // Status polls do not recreate editable controls or lose pending form changes.
+            groupOptions(p.groups,inputs.group.value||(s.settings||{}).group||'🚀 默认代理');
+            jobbar.replaceChildren(E('p',{},['后台任务：'+statusName(j.state)+' · '+(j.message||'就绪')]));
+            var report=data.integration_result||{};
+            if(report.ok===false)jobbar.appendChild(E('p',{'class':'td22-bad'},[report.message||'操作未通过']));
+            dynamic.replaceChildren(
+                card('联合运行状态',[
+                    div('td22-grid',[kv('版本',data.version||'—'),kv('原版 MosDNS',s.native_mosdns||'未知'),kv('配置状态',statusName(s.state)),kv('代理组',s.group||'—'),kv('国内缓存命中累计',met.cache_hits==null?'待采集':met.cache_hits),kv('国内缓存命中率',met.hit_rate==null?'暂无':met.hit_rate+'%')]),
+                    E('p',{'class':sync.ok?'td22-good':'td22-warn'},[sync.ok?'Nikki MAC 分类已核验，共 '+sync.mac_count+' 个设备；'+(sync.families||[]).join(' / '):(sync.reason||'分类未启用')]),
+                    s.backup?E('p',{},['备份：'+s.backup]):E('span'),
+                    s.trial_until?E('p',{'class':'td22-warn'},['确认截止：'+new Date(s.trial_until*1000).toLocaleString()]):E('span'),
+                    s.error?E('p',{'class':'td22-bad'},[s.error]):E('span'),lines(s.rollback_errors),
+                    act('legacy','恢复 V2.1 旧接管',function(){ask('legacy-stop','恢复旧版','仅用于旧版未回退事务，正常升级无需执行。');},false)
                 ]),
-                section('生产接管 · 53 / 5335 / 1053 / 5354', [
-                    E('p',{},['代理设备使用 Nikki 原生设备 DNS 控制；绕过设备使用真实 IP 的 MosDNS 53。国内共享缓存 16000 条。']),
-                    E('div',{'class':'tdge-actions'},[
-                        E('label',{},['国外 DNS 代理组']), selection,
-                        button('保存代理组',function(){launch('prod-group',true,self.selectedGroup);},busy||prodBusy||names.length<2,false),
-                        button('正式接管预检',function(){launch('prod-check',false);},busy||prodBusy,true)
+                card('部署联合配置 · 53 / 5533 / 5335 / 1053 / 5354',[
+                    E('p',{},['MosDNS 保持原版进程；Nikki 控制设备和流量；只管理 DNS 参数与受限的 MAC DNS 分类规则。']),
+                    div('td22-actions',[
+                        act('check','联合配置预检',function(){launch('native-check',false);},true),
+                        act('apply','应用并试运行（5 分钟）',function(){ask('native-apply','应用联合配置','会备份 DNS 参数，安装受限防火墙 DNS 分类规则并短暂重启原版服务。未确认尝试恢复。');},true),
+                        act('confirm','确认试运行',function(){ask('native-confirm','确认试运行','先实测代理与绕过设备的国内、国外、广告过滤、内网名称和 IPv6。');},true),
+                        act('stop','安全恢复',function(){ask('native-stop','恢复原生配置','只恢复 TGEEK 修改的 DNS 字段，保留 Nikki 设备名单与流量规则。');},false)
                     ]),
-                    E('div',{'class':'tdge-actions'},[
-                        button('正式接管（五分钟试运行）',function(){ask('prod-start','确认生产 DNS 接管','将备份并短暂重启 DNS 与 Nikki。试运行后必须在五分钟内实测代理和绕过终端并确认，否则自动尝试恢复。');},!ready,true),
-                        button('确认试运行通过',function(){ask('prod-confirm','确认保留生产接管','请先确认真实代理设备、完全绕过设备、IPv6、内网主机名以及国外 DNS 出口均工作正常。确认后开机自动接管。');},prod.state!=='trial'||busy,true),
-                        button('停止接管 / 安全回退',function(){ask('prod-stop','恢复原版 DNS','恢复接管前的 DHCP/Nikki 配置与原版 MosDNS，接管后配置有修改时会拒绝覆盖。');},!canStop,false)
-                    ]),
-                    E('p',{},['当前代理组：'+(prod.group||'—')]),
-                    prod.state==='trial' ? E('p',{'class':'tdge-warning'},['确认截止：'+new Date(prod.trial_until*1000).toLocaleString()+'。未确认即尝试回退。']):E('span'),
-                    prod.cache_hits!=null ? E('p',{},['国内共享缓存累计命中：'+prod.cache_hits]):E('span'),
-                    prod.warning ? E('p',{'class':'tdge-warning'},[prod.warning]):E('span'),
-                    prod.backup ? E('p',{'class':'tdge-muted'},['接管备份：'+prod.backup]):E('span'),
-                    prod.error ? E('p',{'class':'tdge-fail'},[prod.error]):E('span'),
-                    items(prod.rollback_errors,''),
-                    pr.ok===false ? E('p',{'class':'tdge-fail'},[pr.message||'操作失败']):E('span'),
-                    pp.plan_id ? E('p',{'class':prodBlocked?'tdge-fail':'tdge-positive'},[prodBlocked?'预检存在阻断项':'预检通过，可确认试运行']):E('p',{'class':'tdge-muted'},['先点击预检，获取代理组列表并检查当前网络。']),
-                    pp.proxy_verification ? E('div',{},[
-                        E('p',{'class':pp.proxy_verification.ok?'tdge-positive':'tdge-fail'},[pp.proxy_verification.message]),
-                        E('p',{'class':'tdge-muted'},[(pp.proxy_verification.chain||[]).map(function(v){
-                            return v.name+' ('+v.type+(v.source==='provider'?' · 订阅节点':'')+')';
-                        }).join(' → ')])
-                    ]):E('span'),
-                    items(pp.blockers,''),
-                    items(pp.warnings,''),
-                    pp.acl ? E('p',{},['已启用代理规则：'+pp.acl.lan_proxy_rules+'；绕过规则：'+pp.acl.lan_bypass_rules]):E('span')
+                    E('p',{'class':blocked?'td22-bad':p.plan_id?'td22-good':''},[blocked?'预检阻断':p.plan_id?'预检通过':'请先进行预检']),
+                    p.proxy_verification?E('p',{'class':p.proxy_verification.ok?'td22-good':'td22-bad'},[(p.proxy_verification.message||'')+' '+(p.proxy_verification.chain||[]).map(function(c){return c.name+' ('+c.type+')';}).join(' → ')]):E('span'),
+                    lines(p.blockers),lines(p.warnings)
                 ]),
-                section('旧补丁迁移', [ actions ].concat(planContent).concat([
-                    E('p', {}, ['迁移结果：' + statusLabel(m.state)]),
-                    m.backup ? E('p', { 'class':'tdge-muted' }, ['备份目录：' + m.backup]) : E('span'),
-                    m.error ? E('p', { 'class':'tdge-fail' }, [String(m.error)]) : E('span')
-                ])),
-                section('隔离测试 · 5533 / 5535', [
-                    E('p', { 'class':'tdge-muted' }, ['独立测试不会接管 53；正式 DIRECT、国外 DNS 出口及绕过设备仍需实机验收。']),
-                    E('div', { 'class':'tdge-actions' }, [
-                        button('环境检查', function() { launch('check', false); }, busy || prodBusy, false),
-                        button('开始测试', function() { launch('test', false); }, busy || prodBusy, true)
-                    ]),
-                    items(c.blockers,'没有环境阻断报告（请先检查）。'),
-                    t.passed !== undefined ? E('p', { 'class':t.passed?'tdge-positive':'tdge-fail' }, [t.passed?'隔离测试通过':'隔离测试失败']) : E('p', { 'class':'tdge-muted' }, ['尚未测试。']),
-                    E('div', { 'class':'tdge-tests' }, testRows),
-                    t.error ? E('p', { 'class':'tdge-fail' }, [String(t.error)]) : E('span')
+                card('广告规则运行与更新',[
+                    kv('补充订阅有效规则',ads.count==null?'未更新':ads.count),kv('最近成功更新',ads.updated?new Date(ads.updated*1000).toLocaleString():'未执行'),
+                    ads.error?E('p',{'class':'td22-bad'},[ads.error]):E('span'),
+                    div('td22-actions',[act('update','立即更新广告规则',function(){ask('native-update','更新广告订阅','使用已保存的订阅配置，校验并备份旧规则；活动状态会短暂重启原版 MosDNS。');},true),act('adback','回退上一份广告规则',function(){ask('native-ads-rollback','回退广告规则','恢复上一份补充广告规则并验证。');},false)])
+                ]),
+                card('旧补丁迁移',[
+                    kv('迁移状态',statusName(m.state)),lines(scan.blockers),lines(scan.actions),
+                    div('td22-actions',[act('scan','扫描旧补丁',function(){launch('scan',false);},false),act('migrate','确认迁移',function(){ask('apply','清理旧补丁','先备份，仅恢复已核验的旧补丁；可能短暂重启服务。');},true),act('mback','回退旧迁移',function(){ask('rollback','恢复旧迁移','仅在确实需要恢复旧补丁时执行。');},false)])
                 ])
             );
+            function disable(id,on){if(buttons[id])buttons[id].disabled=!!on;}
+            disable('legacy',busy||!s.old_production_active);buttons.legacy.style.display=s.old_production_active?'':'none';
+            disable('check',busy||active||s.old_production_active);
+            disable('apply',busy||!ready);disable('confirm',busy||s.state!=='trial');disable('stop',busy||!active);
+            disable('update',busy||(active&&s.state!=='committed'));disable('adback',busy||(active&&s.state!=='committed'));
+            disable('scan',busy||active||s.old_production_active);disable('migrate',busy||active||s.old_production_active||!scan.plan_id||(scan.blockers||[]).length||scan.no_changes);
+            disable('mback',busy||active||s.old_production_active||m.state!=='committed');
+            disable('save',busy||(active&&s.state!=='committed')||s.old_production_active);
+            inputs.group.disabled=active;inputs.cache.disabled=active;inputs.persist.disabled=active;
         }
-        refresh(data);
-        poll.add(function() { return getStatus().then(refresh).catch(function() {}); }, 3);
-        return E('div', {}, [E('h2', {}, ['TGEEK DNS Engine']), style, body]);
+        var configuration=card('原生 DNS 联合配置参数',[
+            div('td22-grid',[field('国外 DNS 代理组',inputs.group,'只配置 DNS 出口，不修改网站流量代理组。'),field('国内缓存容量',inputs.cache),field('持久缓存',inputs.persist,'使用独立的国内缓存文件，不混用旧 Fake-IP 缓存。')]),
+            E('p',{},['阿里云、腾讯国内 DoH；国外使用 Cloudflare、Google DoH。停止联合配置后方可调整代理组或缓存大小。'])
+        ]);
+        var rules=card('特殊网站规则',[
+            E('p',{},['每行一个域名，支持 domain:example.com 和 full:www.example.com。广告放行与解析方向分开；黑名单优先；国外解析仅对已同步的代理设备生效。原有 MosDNS 黑白灰名单及启用的原生广告规则继续读取。']),
+            div('td22-grid',[field('广告放行白名单',inputs.allow),field('自定义黑名单',inputs.block),field('强制国内 DNS',inputs.domestic),field('指定国外 DNS（进入 Nikki）',inputs.foreign)])
+        ]);
+        var sources=card('广告订阅及更新配置',[
+            field('AWAvenue 秋风 · Only.Ads',inputs.awa,'附加纯广告规则，原生广告列表继续保留。'),
+            field('HTTPS 自定义订阅（最多五个）',inputs.subscriptions,'MosDNS 域名规则格式；不支持 AdGuard 完整语法或正则。'),
+            field('每日自动更新（04:30 后）',inputs.auto,'仅已确认联合运行时调度。保存订阅变更后点击立即更新，失败保留旧版有效规则。'),
+            div('td22-actions',[act('save','保存配置',function(){ask('native-settings','保存配置','规则修改会在已确认联合运行时短暂重启原版 MosDNS；订阅源变更需执行更新。',collect());},true),btn('重新读取已保存配置',fill,false)])
+        ]);
+        fill();refresh(data);
+        var root=div('td22-wrap',[style,E('h2',{},['TGEEK DNS Engine · 原生联合配置']),jobbar,dynamic,configuration,rules,sources]);
+        poll.add(function(){return readStatus().then(refresh);},5);
+        return root;
     }
 });

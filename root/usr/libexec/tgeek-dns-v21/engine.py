@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TGEEK DNS Engine 2.1.0-r5 — isolated preview, no production writes."""
+"""TGEEK DNS Engine 2.2.0-r1 — native MosDNS/Nikki configuration coordinator."""
 import argparse
 import contextlib
 import fcntl
@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "2.1.0-r5"
+VERSION = "2.2.0-r1"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")
@@ -422,24 +422,50 @@ def verify(stage, meta):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("version","check","prepare","test","status","plan","enable","migrate","production-check","production-start","production-confirm","production-stop","production-status","production-group"))
+    p.add_argument("command", choices=("version","check","prepare","test","status","plan","enable","migrate","production-check","production-start","production-confirm","production-stop","production-status","production-group","integration-check","integration-apply","integration-confirm","integration-stop","integration-status","integration-settings","integration-update","integration-ads-rollback","integration-monitor","integration-boot-recover"))
     m = p.add_mutually_exclusive_group()
     m.add_argument("--dry-run", dest="migration", action="store_const", const="dry-run")
     m.add_argument("--apply", dest="migration", action="store_const", const="apply")
     m.add_argument("--rollback", dest="migration", action="store_const", const="rollback")
     p.add_argument("--group", default=None)
+    p.add_argument("--settings-file",default=None)
     args = p.parse_args()
     try:
+        if args.command.startswith("integration-"):
+            import native
+            if args.migration or args.group is not None:raise Blocked("invalid integration arguments")
+            payload=None
+            if args.command=="integration-settings":
+                if not args.settings_file:raise Blocked("use --settings-file JSON")
+                path=Path(args.settings_file)
+                if not path.is_file() or path.stat().st_size>262144:raise Blocked("invalid settings file")
+                payload=load(path)
+            elif args.settings_file:raise Blocked("--settings-file only for integration-settings")
+            result=native.main(args.command.removeprefix("integration-"),payload)
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+            return int(bool(result.get("blockers")))
         if args.command.startswith("production-"):
             import production
+            if args.command not in ("production-status","production-stop"):
+                raise Blocked("V2.1 独立接管已停用；请使用 integration-check / integration-apply")
+            import native
+            if native.active():raise Blocked("当前使用 V2.2 联合配置，请使用 integration-status / integration-stop")
             if args.migration:raise Blocked("migration options are not production options")
             result=production.main(args.command.removeprefix("production-"),args.group)
             print(json.dumps(result,ensure_ascii=False,indent=2))
             return int(bool(result.get("blockers")))
         if args.group is not None:raise Blocked("--group requires production-group")
-        if args.command in ("migrate","prepare","test"):
+        if args.command in ("prepare","test"):
+            raise Blocked("V2.2 不启动隔离 DNS 实例；使用 integration-check")
+        if args.command=="check":
+            import native
+            result=native.main("check")
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+            return int(bool(result.get("blockers")))
+        if args.command in ("migrate",):
             import production
-            if production.active(production.latest()[1]):raise Blocked("停止生产接管后再执行隔离测试或旧补丁迁移")
+            import native
+            if production.active(production.latest()[1]) or native.active():raise Blocked("停止生产接管后再执行隔离测试或旧补丁迁移")
         if args.command == "migrate":
             if not args.migration: raise Blocked("use migrate --dry-run, --apply, or --rollback")
             import migration
@@ -465,10 +491,10 @@ def main():
                 print((BASE/"test-result.json").read_text())
             else:
                 print("No preview test result yet.")
-            import production
-            print(json.dumps(production.status(),ensure_ascii=False,indent=2))
+            import native
+            print(json.dumps(native.status(),ensure_ascii=False,indent=2))
         elif args.command == "enable":
-            raise Blocked("Use production-check then production-start; explicit trial confirmation required")
+            raise Blocked("Use integration-check then integration-apply; explicit trial confirmation required")
         else:
             with locked():
                 if args.command == "test":
