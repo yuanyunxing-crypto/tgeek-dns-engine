@@ -135,15 +135,30 @@ class NativeTest(unittest.TestCase):
         with self.assertRaises(e.Blocked):n.live_chain_macs(txt.replace("ether saddr","ip saddr"),"tproxy")
     def test_sync_timed_and_dns_only(self):
         with patch.object(n,"nft_batch") as batch:
-            n.sync_sets({"families":["ipv4"],"interfaces":["br-lan"],"macs":["00:e0:4c:68:00:d4"]})
+            n.sync_sets({"families":["ipv4","ipv6"],"interfaces":["br-lan"],"macs":["00:e0:4c:68:00:d4"]})
             text=batch.call_args.args[0]
             self.assertIn('flush set inet fw4 tdge22_v6',text)
-            self.assertIn('"br-lan" . 00:e0:4c:68:00:d4 timeout 15s',text)
-            self.assertNotIn('add element inet fw4 tdge22_v6',text)
+            self.assertIn('"br-lan" . 00:e0:4c:68:00:d4 timeout 20s',text)
+            self.assertIn('add element inet fw4 tdge22_v6',text)
+            self.assertIn('add element inet fw4 tdge22_ready',text)
+            self.assertIn('flush set inet fw4 tdge22_ready',text)
         self.assertIn("fib daddr type local",n.FW_TEXT)
         self.assertIn("th dport 53",n.FW_TEXT)
         self.assertIn("ct status dnat",n.FW_TEXT)
         self.assertNotIn("meta mark set",n.FW_TEXT)
+    def test_guard_scope_and_expiry(self):
+        fw=n.firewall_text(["br-lan"])
+        self.assertIn('elements = { "br-lan" }',fw)
+        self.assertIn('fib daddr type != local',fw)
+        self.assertIn('th dport { 853, 1053, 5335, 5354, 5533 }',fw)
+        self.assertIn('ip daddr { 1.1.1.1, 8.8.8.8 }',fw)
+        with patch.object(n,"nft_batch") as batch:
+            n.pause()
+            self.assertIn("flush set inet fw4 tdge22_ready",batch.call_args.args[0])
+            self.assertNotIn("flush set inet fw4 tdge22_scope",batch.call_args.args[0])
+            with self.assertRaises(e.Blocked):n.sync_sets({"families":["ipv4"],"interfaces":["br-lan"],"macs":[]})
+        for bad in ([],["lo"],['a"; drop']):
+            with self.assertRaises(e.Blocked):n.firewall_text(bad)
     def test_only_dns_params_no_device_writes(self):
         with patch.object(n.legacy,"section_names",return_value=["@nameserver[0]"]),patch.object(n.legacy,"local_suffixes",return_value=["lan"]):
             keys,new=n.prepare_uci({"dns":{"fake-ip-filter":[]}},n.settings({}))
