@@ -1,0 +1,7 @@
+{
+  "luci-app-tgeek-dns-engine": {
+    "description": "TGEEK DNS Engine status and explicit legacy migration",
+    "read": { "ubus": { "tgeek-dns": ["status"] } },
+    "write": { "ubus": { "tgeek-dns": ["start"] } }
+  }
+}

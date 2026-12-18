@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TGEEK DNS Engine 2.1.0-r1 — isolated preview, no production writes."""
+"""TGEEK DNS Engine 2.1.0-r2 — isolated preview, no production writes."""
 import argparse
 import contextlib
 import fcntl
@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "2.1.0-r1"
+VERSION = "2.1.0-r2"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")
@@ -422,10 +422,20 @@ def verify(stage, meta):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("version","check","prepare","test","status","plan","enable"))
+    p.add_argument("command", choices=("version","check","prepare","test","status","plan","enable","migrate"))
+    m = p.add_mutually_exclusive_group()
+    m.add_argument("--dry-run", dest="migration", action="store_const", const="dry-run")
+    m.add_argument("--apply", dest="migration", action="store_const", const="apply")
+    m.add_argument("--rollback", dest="migration", action="store_const", const="rollback")
     args = p.parse_args()
     try:
-        if args.command == "version":
+        if args.command == "migrate":
+            if not args.migration: raise Blocked("use migrate --dry-run, --apply, or --rollback")
+            import migration
+            return migration.main(args.migration)
+        elif args.migration:
+            raise Blocked("migration options require migrate")
+        elif args.command == "version":
             print(VERSION)
         elif args.command == "check":
             r=check()
@@ -462,4 +472,5 @@ def main():
         return 1
 
 if __name__ == "__main__":
+    sys.modules["engine"] = sys.modules[__name__]
     sys.exit(main())
