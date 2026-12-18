@@ -49,12 +49,12 @@ class DiagnosticTest(unittest.TestCase):
             if args[0]=="fw4":return "table inet fw4 {}"
             name=args[-1]
             if "chain" in args:return json.dumps({"nftables":[{"chain":{"name":name}}]})
-            return json.dumps({"nftables":[{"set":{"name":name,"type":["ifname","ether_addr"],"flags":["timeout"]}}]})
+            return json.dumps({"nftables":[{"set":{"name":name,"type":["ifname","ether_addr"] if name in (n.SET4,n.SET6) else "ifname","flags":[] if name==n.SCOPE else ["timeout"]}}]})
         with patch.object(n,"fw_objects",side_effect=[list(n.FW_NAMES),[]]),patch.object(n,"INCLUDE",pathlib.Path("/nonexistent/55-tgeek-dns-v22.nft")),patch.object(e,"run",side_effect=run),patch.object(n.subprocess,"run",return_value=Mock(returncode=0)),patch.object(n,"nft_batch") as batch:
             journal={"manifest":{str(n.INCLUDE):None}}
             n.cleanup_fw_residue(journal)
             batch.assert_called_once()
-            self.assertEqual(batch.call_args.args[0].count("delete "),4)
+            self.assertEqual(batch.call_args.args[0].count("delete "),len(n.FW_NAMES))
             self.assertNotIn("flush",batch.call_args.args[0])
 
     def test_cleanup_refuses_nonempty_chain(self):
