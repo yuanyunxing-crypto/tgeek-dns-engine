@@ -17,11 +17,11 @@ def nft(text):
 # Refuse to touch an existing fw4 table, even in a namespace.
 p=subprocess.run(["nft","list","table","inet","fw4"],capture_output=True)
 assert p.returncode != 0,"Refusing to touch an existing fw4 table"
-nft("table inet fw4 {\n"+n.FW_TEXT+"\nchain unrelated_fixture { counter }\n}\n")
+nft("table inet fw4 {\n"+n.FW_TEXT+"\nchain unrelated_fixture { counter; }\n}\n")
 run=e.run
 def wrap(args,*a,**kw):
     if args==["fw4","print"]:
-        return "table inet fw4 { chain unrelated_fixture { counter } }"
+        return "table inet fw4 { chain unrelated_fixture { counter; } }"
     return run(args,*a,**kw)
 with tempfile.TemporaryDirectory() as tmp, patch.object(n,"INCLUDE",pathlib.Path(tmp)/"absent.nft"),patch.object(e,"run",side_effect=wrap):
     j={"manifest":{str(n.INCLUDE):None}}
