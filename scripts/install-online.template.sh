@@ -1,5 +1,5 @@
 #!/bin/sh
-# TGEEK DNS Engine Preview 3 / r3 - raw distribution, same verified Release bytes.
+# TGEEK DNS Engine Preview 4 / r4 - raw distribution, same verified Release bytes.
 (
 set -eu
 umask 077
@@ -9,11 +9,11 @@ umask 077
 case "$DISTRIB_RELEASE" in
  24.10.*)
   PM=opkg; FORMAT=ipk
-  PKG=tgeek-dns-engine_2.2.0-r3_all.ipk
+  PKG=tgeek-dns-engine_2.2.0-r4_all.ipk
   EXPECTED=@IPK_SHA@;;
  25.12.*)
   PM=apk; FORMAT=apk
-  PKG=tgeek-dns-engine-2.2.0-r3-unsigned.apk
+  PKG=tgeek-dns-engine-2.2.0-r4-unsigned.apk
   EXPECTED=@APK_SHA@;;
  *) echo "不支持的系统版本：$DISTRIB_RELEASE"; exit 1;;
 esac
@@ -51,7 +51,7 @@ if [ -e /etc/nftables.d/55-tgeek-dns-v22.nft ] || [ -L /etc/nftables.d/55-tgeek-
  echo "仍存在 V2.2 持久化分类配置，停止安装"; exit 1
 fi
 FW="$(nft list table inet fw4)" || { echo "无法核验 fw4 规则"; exit 1; }
-if printf '%s\n' "$FW" | grep -Eq 'tdge22_(dns_classify|dns_input|v4|v6)'; then
+if printf '%s\n' "$FW" | grep -Eq 'tdge22_(dns_classify|dns_input|dns_guard|dns_output|v4|v6|scope|ready)'; then
  echo "仍存在 V2.2 防火墙残留，请先安全清理"; exit 1
 fi
 NIK="$(uci show nikki)" || { echo "无法核验 Nikki 原生配置"; exit 1; }
@@ -65,8 +65,8 @@ if [ -e "$J" ] || [ -e /root/tgeek-dns-production/latest.json ]; then
  [ "$(/etc/init.d/mosdns status)" = running ] ||
  { echo "历史事务存在，但原版 MosDNS 53 布局未确认恢复"; exit 1; }
 fi
-BASE="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.3/release/v2.2.0-preview.3/$FORMAT"
-WORK="$(mktemp -d /tmp/tgeek-dns-v22-r3.XXXXXX)"
+BASE="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.4/release/v2.2.0-preview.4/$FORMAT"
+WORK="$(mktemp -d /tmp/tgeek-dns-v22-r4.XXXXXX)"
 cd "$WORK"
 fetch() {
  if command -v curl >/dev/null 2>&1; then
@@ -83,7 +83,7 @@ printf '%s  %s\n' "$EXPECTED" "$PKG" > EXPECTED-SHA256SUMS
 cmp -s SHA256SUMS EXPECTED-SHA256SUMS || { echo "发布摘要不匹配，停止安装"; exit 1; }
 sha256sum -c EXPECTED-SHA256SUMS
 
-BACKUP="$(mktemp -d /root/tgeek-dns-v22-r3-install.XXXXXX)"
+BACKUP="$(mktemp -d /root/tgeek-dns-v22-r4-install.XXXXXX)"
 sysupgrade -b "$BACKUP/system-config.tar.gz"
 test -s "$BACKUP/system-config.tar.gz"
 echo "配置备份：$BACKUP"
