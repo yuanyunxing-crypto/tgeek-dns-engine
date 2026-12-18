@@ -1,36 +1,47 @@
-# TGEEK DNS Engine V2.2 Preview 2 · 2.2.0-r2
+# TGEEK DNS Engine V2.2 Preview 3 · 2.2.0-r3
 
-**原版 MosDNS + Nikki 联合配置管理器**。预览版适用于 OpenWrt 25.12/24.10、MosDNS v5 与 Nikki 原生 UCI 混入。与 V2.1 不同：不运行独立 MosDNS，不停用原版 MosDNS，不管理流量代理决定，不修改原始 init/LuCI 源码；应用时原生服务短暂重启。未在真实 OpenWrt/Nikki 设备验收，必须现场试运行。
+**预览版，不是生产稳定版。安装不会自动应用联合配置。请先只读自检，再决定是否现场试运行。**
 
+[在线安装文档](TGEEK-DNS-Engine-2.2.0-r3-Install.md) · [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.3)
 
 ## 下载与在线安装
 
-| 入口 | 当前预览版 |
+| 入口 | V2.2.0-r3 |
 |---|---|
-| [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.2) | V2.2.0-r2 |
-| [在线安装文档](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/blob/release/v2.2.0-preview.2/TGEEK-DNS-Engine-2.2.0-r2-Install.md) | OpenWrt 24/25 自动识别 |
-| [APK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/tree/release/v2.2.0-preview.2/release/v2.2.0-preview.2/apk) | OpenWrt 25 |
-| [IPK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/tree/release/v2.2.0-preview.2/release/v2.2.0-preview.2/ipk) | OpenWrt 24 |
-| [构建与测试记录](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/runs/50219640332) | 70 项单元测试、MosDNS 上游/r15 核心、本地 DNS 与 Nikki yq 合并、nft、双格式构建 |
+| [GitHub Release](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.3) | 预览版 |
+| [在线安装文档](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/blob/release/v2.2.0-preview.3/TGEEK-DNS-Engine-2.2.0-r3-Install.md) | OpenWrt 24/25 自动识别 |
+| [APK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.3/tgeek-dns-engine-2.2.0-r3-unsigned.apk) | OpenWrt 25 |
+| [IPK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/download/v2.2.0-preview.3/tgeek-dns-engine_2.2.0-r3_all.ipk) | OpenWrt 24 |
+| [构建与测试记录](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/actions/runs/50226801764) | 77 项单元测试、MosDNS 上游与 r15、Nikki yq 合并、真实 nftables 残留清理、双格式构建、摘要验证与发布 |
 
-**r1 未配置可以直接升级；活动事务须先安全恢复。** 现场 LAN root SSH：
+在现场 LAN root SSH 安装：
 
 ```sh
 (
 set -eu
-URL="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.2/install-online.sh"
-cd "$(mktemp -d /tmp/tgeek-dns-v22-r2.XXXXXX)"
+URL="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.3/install-online.sh"
+cd "$(mktemp -d /tmp/tgeek-dns-v22-r3.XXXXXX)"
 if command -v curl >/dev/null 2>&1; then
   curl -fLsS --connect-timeout 15 --max-time 180 --retry 2 -o install-online.sh "$URL"
 else
   wget -T 180 -O install-online.sh "$URL"
 fi
-echo "d2d17e6934346982dafeeed1cb02be4e14134e1a0dc8fc209e79bf426c3c02df  install-online.sh" | sha256sum -c -
+echo "b4c46b055ea8ad7e05378d9ab3a73f0a4d1218e9f7e74e826f583344f7be86ab  install-online.sh" | sha256sum -c -
 sh install-online.sh
 )
 ```
 
-安装后运行 `tgeek-dns integration-check`，不会自动应用。保留 [旧版 r1](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.1) 和 V2.1 历史发布。
+安装不自动接管。先执行 `tgeek-dns integration-diagnose`。旧版 [r2](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.2) 与 [r1](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.2.0-preview.1) 保留。
+
+## r3 DNS 路径自检与恢复核验
+
+新增 LuCI「DNS 路径自检」与 SSH `tgeek-dns integration-diagnose`，即使未接管也可检测原版 53、显式 DNS 环路及 V2.2 防火墙残留。联合运行时检查生效配置、Nikki ACL、分类同步状态、国内阿里/腾讯上游、国外 1053 与指定 DNS 代理组、DIRECT 5335 回流配置；独立执行 53/5533/5335/1053 本地 DNS 实测。不会锁住协调器或重启服务。结果分别显示通过、异常、待验证；真实 DIRECT 连接、WAN 出口和两类终端 DNS 泄露必须现场核验，不把 Fake-IP 或端口答复当作出口证据。
+
+修复回退：检查四个自有 nftables 对象；仅当确认无持久化规则、原始事务不含自有文件、残余链为空、集合结构匹配、nft 校验通过时原子删除，最后再次核查。无法读取、非空或被引用时报告恢复不完整。保留上一轮失败原因。直接卸载仍要求先运行 integration-stop 并验收；不保证包管理器强制卸载可安全恢复。
+
+原有 15 秒 MAC 分类集合到期后回落国内 DNS 的风险仍存在；新诊断显示同步失败风险，不声称零泄露。
+
+**原版 MosDNS + Nikki 联合配置管理器**。预览版适用于 OpenWrt 25.12/24.10、MosDNS v5 与 Nikki 原生 UCI 混入。与 V2.1 不同：不运行独立 MosDNS，不停用原版 MosDNS，不管理流量代理决定，不修改原始 init/LuCI 源码；应用时原生服务短暂重启。未在真实 OpenWrt/Nikki 设备验收，必须现场试运行。
 
 ## Preview 2 修复
 
@@ -62,15 +73,15 @@ sh install-online.sh
 
 ## 安装与安全流程
 
-[在线安装文档](TGEEK-DNS-Engine-2.2.0-r2-Install.md)；安装不会自动迁移、应用或启用，APK 未签名仅本次允许。旧 V2.1 必须已经回退，禁止直接升级活动事务；通过在线安装入口检查。
+[在线安装文档](TGEEK-DNS-Engine-2.2.0-r3-Install.md)；安装不会自动迁移、应用或启用，APK 未签名仅本次允许。旧 V2.1 必须已经回退，禁止直接升级活动事务；通过在线安装入口检查。
 
 1. 现场 LAN 管理入口：先 `tgeek-dns integration-check`。有旧补丁先 `tgeek-dns migrate --dry-run` 明确确认迁移。原生联合配置启用后不执行旧补丁迁移。严格预检会阻断未支持布局、IP ACL、原生 DNS 端口冲突、不能验证的 Nikki 出口或 ACL。
 2. LuCI 服务 → TGEEK DNS Engine，保存配置（默认缓存、国外组也可不修改），再进行预检；确认应用五分钟试运行。CLI `tgeek-dns integration-apply`。
 3. 事务保存完整系统配置、原生 DNS 配置及精确管理的 UCI 字段到 `/root/tgeek-dns-integration/`，只管理 DNS 字段。使用原版 MosDNS 自定义配置，应用时 dnsmasq、MosDNS、Nikki 和 fw4 会短暂重载。不会停用原版 MosDNS；不会生成新的流量代理 ACL。
 4. 用两类真实设备分别检测广告拦截、国内外访问、内网名称、IPv6、Nikki 实际出口；检查 LuCI 分类状态及真实连接日志。预检和本机探测不能证明实际客户端/WAN 出口。试运行五分钟内确认 `tgeek-dns integration-confirm`，超时或应用失败尝试安全恢复。后续用户改变 Nikki MAC 时，重新核验当前生效 ACL 后同步。
-5. `tgeek-dns integration-stop` 恢复精确 DNS 字段及原版配置文件，不覆盖后续修改的 Nikki MAC/流量规则。如果管理的 DNS 字段或文件另有修改/未提交 UCI，会暂停分类并阻止强制覆盖，提示现场核对备份。回退后清除旧错误显示。不得在活动事务直接卸载或升级；只有恢复验收后才升级。
+5. `tgeek-dns integration-stop` 恢复精确 DNS 字段及原版配置文件，不覆盖后续修改的 Nikki MAC/流量规则。如果管理的 DNS 字段或文件另有修改/未提交 UCI，会暂停分类并阻止强制覆盖，提示现场核对备份。回退后保留上一轮失败原因并核验防火墙残留。不得在活动事务直接卸载或升级；只有恢复验收后才升级。
 
-CLI: `tgeek-dns integration-status`、`integration-check`、`integration-apply`、`integration-confirm`、`integration-stop`、`integration-settings --settings-file /path/to/settings.json`、`integration-update`、`integration-ads-rollback`。旧版活动事务恢复使用 `production-stop`，未接管旧版无需重复迁移。所有设置保存需要明确操作，非活动配置文件编辑不影响原生 DNS。
+CLI: `tgeek-dns integration-diagnose`、`tgeek-dns integration-status`、`integration-check`、`integration-apply`、`integration-confirm`、`integration-stop`、`integration-settings --settings-file /path/to/settings.json`、`integration-update`、`integration-ads-rollback`。旧版活动事务恢复使用 `production-stop`，未接管旧版无需重复迁移。所有设置保存需要明确操作，非活动配置文件编辑不影响原生 DNS。
 
 ## 构建和验证
 
