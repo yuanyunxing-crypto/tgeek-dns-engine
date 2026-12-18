@@ -113,7 +113,7 @@ def inspect():
         if configured:
             complete = set(residual) == set(n.FW_NAMES) and n.INCLUDE.is_file()
             row("nft", "联合 DNS 分类对象", "pass" if complete else "fail",
-                "四个对象均存在；具体 MAC 路径需继续核验" if complete else "分类对象不完整")
+                "全部防泄露链和集合均存在；继续核验规则及租约" if complete else "分类对象不完整")
         else:
             row("nft", "卸载/回退残留", "fail" if residual or n.INCLUDE.exists() else "pass",
                 "检测到：" + "、".join(residual + (["持久化文件"] if n.INCLUDE.exists() else []))
@@ -145,10 +145,18 @@ def inspect():
         row("loop", "显式 DNS 环路", "unknown", "无法完整读取生效配置")
     if configured:
         sync=n.read(n.SYNC,{})
-        fresh=sync.get("ok") is True and 0<=time.time()-sync.get("at",0)<15
+        try:fresh=sync.get("ok") is True and 0<=time.time()-sync.get("at",0)<12 and bool(j.get("plan",{}).get("scope")) and n.ready_interfaces()==set(j["plan"]["scope"])
+        except (OSError,ValueError,TypeError,e.Blocked):fresh=False
         row("sync","代理设备 DNS 分类同步","pass" if fresh else "fail",
             "协调器近期已同步；仍须验证实际终端" if fresh else
-            "分类同步超时或失败：代理设备可能回落到国内 DNS，存在非预期解析风险")
+            "分类同步超时或失败：若保护链完整，已核验接口的两类设备 DNS 将暂停，而不是回落到国内 DNS")
+    if configured:
+        try:
+            intact=n.fw_fingerprint()==j.get("fw_hash")
+            row("guard","严格防泄露规则","pass" if intact else "fail",
+                "已核验运行中的保护规则：外部53/853、备用入口、失效租约拦截及指定国外DoH直出限制" if intact else "防泄露规则与部署指纹不一致")
+        except (OSError,ValueError,TypeError,e.Blocked):
+            row("guard","严格防泄露规则","fail","无法确认防泄露规则完整性")
     if configured and runtime is not None and cfg is not None:
         try:
             acl = n.verify_active(j, n.settings())
