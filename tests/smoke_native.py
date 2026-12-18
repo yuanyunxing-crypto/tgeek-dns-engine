@@ -16,9 +16,29 @@ def main():
             files["adlist"]+="||ad-format.example^\n||ad-allowed.example^\n@@||ad-allowed.example^\n"
             files["blocklist"]+="||block-format.example^\n"
         for k,v in files.items():(stage/(k+".txt")).write_text(v)
-        orig={"log":{"level":"warn"},"plugins":[e.plugin(k,"adblock_set" if patched and k in ("blocklist","adlist") else "domain_set",{"files":[str(stage/(k+".txt"))]}) for k in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist")]}
+        volatile=stage/"var-mosdns";volatile.mkdir()
+        geo_sources={}
+        for tag,name in (("geosite_cn","geosite_cn.txt"),("geosite_apple","geosite_apple.txt"),("adlist","geosite_category-ads-all.txt")):
+            path=volatile/name;path.write_text(files[tag]);geo_sources[tag]=path
+        orig={"log":{"level":"warn"},"plugins":[e.plugin(k,"adblock_set" if patched and k in ("blocklist","adlist") else "domain_set",{"files":[str(geo_sources.get(k,stage/(k+".txt")))]}) for k in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist")]}
         if patched:orig["plugins"].insert(0,e.plugin("stats_collector","stats_api",{"capacity":2000}))
         cfg=n.build_config(orig,n.settings({}),stage,main=15530,proxy=15533,direct=15535,local=15534,api=e.API,apple=True,trusted_roots=(str(stage)+"/",))
+        imports=n.native_rule_files(cfg,roots=(str(stage)+"/",))
+        needed=n.geo_export_tags(imports,volatile=str(volatile)+"/")
+        assert needed==["apple","category-ads-all"],needed
+        # Reproduce native v2dat_dump removing old rules on switch to custom mode.
+        # Actual native exporter source signature is separately verified in CI.
+        old_geo={p.name:p.read_text() for p in volatile.glob("geo*.txt")}
+        for p in volatile.glob("geo*.txt"):p.unlink()
+        (volatile/"geosite_cn.txt").write_text(old_geo["geosite_cn.txt"])
+        try:
+            n.native_rule_files(cfg,roots=(str(stage)+"/",))
+            raise AssertionError("Missing Apple/ads file not detected")
+        except e.Blocked:pass
+        for tag in needed:
+            name="geosite_"+tag+".txt"
+            (volatile/name).write_text(old_geo[name])
+        assert n.native_rule_files(cfg,roots=(str(stage)+"/",))==imports
         for p in cfg["plugins"]:
             if p["tag"]=="tg22_cn_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"udp://127.0.0.1:{cn.server_address[1]}"}]}
             if p["tag"]=="tg22_nikki_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{nik.server_address[1]}"}]}
@@ -50,6 +70,6 @@ def main():
             for port in (15530,15533,15535):
                 assert q(port,"nas.lan")["answers"]==["192.0.2.20"]
                 assert q(port,"www.baidu.com",host="::1",tcp=True)["answers"]==["192.0.2.10"]
-        print("PASS: native config, shared domestic cache, independent fake IP, three-entry ads, DNS exceptions, IPv6 TCP and private zone")
+        print("PASS: GeoSite custom-mode deletion/regeneration fixture, native config, shared domestic cache, independent fake IP, three-entry ads, DNS exceptions, IPv6 TCP and private zone")
 
 if __name__=="__main__":main()
