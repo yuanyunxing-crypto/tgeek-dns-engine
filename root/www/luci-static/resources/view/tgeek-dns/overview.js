@@ -64,6 +64,7 @@ return view.extend({
         function refresh(next){
             data=next||{};var s=data.integration||{}, p=data.integration_plan||{}, m=data.migration||{}, scan=data.plan||{}, j=data.job||{}, sync=s.sync||{}, ads=s.ad_update||{}, met=s.metrics||{};
             var busy=pending||j.state==='running', active=['trial','committed','applying','rolling_back','rollback_failed'].indexOf(s.state)>=0;
+            if (p.version!==data.version) p={}; // Never reuse a plan from a previous release.
             var blocked=(p.blockers||[]).length>0, ready=!!p.plan_id&&!blocked&&!active&&!s.old_production_active;
             // Status polls do not recreate editable controls or lose pending form changes.
             groupOptions(p.groups,inputs.group.value||(s.settings||{}).group||'🚀 默认代理');
@@ -83,12 +84,13 @@ return view.extend({
                     E('p',{},['MosDNS 保持原版进程；Nikki 控制设备和流量；只管理 DNS 参数与受限的 MAC DNS 分类规则。']),
                     div('td22-actions',[
                         act('check','联合配置预检',function(){launch('native-check',false);},true),
-                        act('apply','应用并试运行（5 分钟）',function(){ask('native-apply','应用联合配置','会备份 DNS 参数，安装受限防火墙 DNS 分类规则并短暂重启原版服务。未确认尝试恢复。');},true),
+                        act('apply','应用并试运行（5 分钟）',function(){ask('native-apply','应用联合配置','会备份 DNS 参数（包括原 TUN DNS 劫持列表），按预检通过 Nikki 原生覆盖和仅含显式空 DNS 劫持列表的 Mixin 消除标准继承劫持（备份原文件），不关闭 TUN；安装受限 DNS 分类规则并短暂重启原版服务。未确认尝试恢复。');},true),
                         act('confirm','确认试运行',function(){ask('native-confirm','确认试运行','先实测代理与绕过设备的国内、国外、广告过滤、内网名称和 IPv6。');},true),
                         act('stop','安全恢复',function(){ask('native-stop','恢复原生配置','只恢复 TGEEK 修改的 DNS 字段，保留 Nikki 设备名单与流量规则。');},false)
                     ]),
                     E('p',{'class':blocked?'td22-bad':p.plan_id?'td22-good':''},[blocked?'预检阻断':p.plan_id?'预检通过':'请先进行预检']),
                     p.proxy_verification?E('p',{'class':p.proxy_verification.ok?'td22-good':'td22-bad'},[(p.proxy_verification.message||'')+' '+(p.proxy_verification.chain||[]).map(function(c){return c.name+' ('+c.type+')';}).join(' → ')]):E('span'),
+                    p.tun_dns_plan?E('p',{},[p.tun_dns_plan.message]):E('span'),
                     lines(p.blockers),lines(p.warnings)
                 ]),
                 card('广告规则运行与更新',[

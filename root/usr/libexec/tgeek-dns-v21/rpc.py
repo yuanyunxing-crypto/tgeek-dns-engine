@@ -73,7 +73,7 @@ def status():
     integration=native.status()
     pp=get(BASE/"native-plan.json")
     if isinstance(pp,dict):
-        pp={k:pp.get(k) for k in ("group","groups","blockers","warnings","acl","plan_id","proxy_verification")}
+        pp={k:pp.get(k) for k in ("version","group","groups","blockers","warnings","acl","plan_id","proxy_verification","tun_dns_plan")}
     return {"version":e.VERSION,"integration":integration,"integration_plan":pp,"integration_result":get(BASE/"native-result.json"),"job":j,
             "plan":p,"migration":r,"test":t,"check":c}
 
@@ -136,7 +136,8 @@ def worker(job_id,action):
             except (ValueError,OSError):pass
         # Never expose raw stdout/stderr (could contain sensitive app data).
         state="success" if p.returncode==0 else "failed"
-        msg="操作完成" if p.returncode==0 else "操作未通过，请查看扫描/迁移/测试结果或 SSH 输出"
+        msg="操作完成" if p.returncode==0 else (result.get("message") if action.startswith("native-") or action=="legacy-stop" else "操作未通过，请查看扫描/迁移/测试结果或 SSH 输出")
+        msg=msg or "操作未通过，请查看 SSH 输出"
     except OSError:
         state="failed";msg="无法执行独立 DNS 引擎"
     with launch_lock():

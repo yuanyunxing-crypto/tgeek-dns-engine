@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TGEEK DNS Engine 2.2.0-r1 — native MosDNS/Nikki configuration coordinator."""
+"""TGEEK DNS Engine 2.2.0-r2 — native MosDNS/Nikki configuration coordinator."""
 import argparse
 import contextlib
 import fcntl
@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "2.2.0-r1"
+VERSION = "2.2.0-r2"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")
@@ -506,7 +506,9 @@ def main():
                     return 0 if verify(stage, meta) else 1
         return 0
     except (Blocked, OSError, ValueError, KeyError) as e:
-        print("STOP:", str(e), file=sys.stderr)
+        if args.command.startswith("integration-"):
+            print(json.dumps({"error":str(e) if isinstance(e,Blocked) else "联合配置系统或数据错误；请现场检查"},ensure_ascii=False,indent=2))
+        else:print("STOP:", str(e), file=sys.stderr)
         return 1
 
 if __name__ == "__main__":

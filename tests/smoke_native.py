@@ -11,8 +11,13 @@ def main():
         stage=pathlib.Path(td)
         files={"geosite_cn":"domain:baidu.com\n","geosite_apple":"domain:apple.com.cn\n","whitelist":"domain:original-white.example\n","blocklist":"domain:original-block.example\n","greylist":"domain:original-grey.example\n","ddnslist":"domain:ddns.example\n","adlist":"domain:ad.example\ndomain:allow.example\n",
                "allow":"domain:allow.example\n","block":"domain:manual-block.example\n","domestic":"domain:force-cn.example\n","foreign":"domain:foreign.baidu.com\n","ads":"domain:extra-ad.example\n","presets":"full:captive.apple.com\n","private":"domain:lan\ndomain:in-addr.arpa\nregexp:^[^.]+\\.?$\n"}
+        patched="--patched" in sys.argv[2:]
+        if patched:
+            files["adlist"]+="||ad-format.example^\n||ad-allowed.example^\n@@||ad-allowed.example^\n"
+            files["blocklist"]+="||block-format.example^\n"
         for k,v in files.items():(stage/(k+".txt")).write_text(v)
-        orig={"log":{"level":"warn"},"plugins":[e.plugin(k,"domain_set",{"files":[str(stage/(k+".txt"))]}) for k in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist")]}
+        orig={"log":{"level":"warn"},"plugins":[e.plugin(k,"adblock_set" if patched and k in ("blocklist","adlist") else "domain_set",{"files":[str(stage/(k+".txt"))]}) for k in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist")]}
+        if patched:orig["plugins"].insert(0,e.plugin("stats_collector","stats_api",{"capacity":2000}))
         cfg=n.build_config(orig,n.settings({}),stage,main=15530,proxy=15533,direct=15535,local=15534,api=e.API,apple=True,trusted_roots=(str(stage)+"/",))
         for p in cfg["plugins"]:
             if p["tag"]=="tg22_cn_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"udp://127.0.0.1:{cn.server_address[1]}"}]}
@@ -31,6 +36,10 @@ def main():
             for domain in ("ad.example","extra-ad.example","manual-block.example","original-block.example"):
                 for port in (15530,15533,15535):
                     assert q(port,domain)["status"]=="NXDOMAIN",(port,domain)
+            if patched:
+                for domain in ("ad-format.example","sub.ad-format.example","block-format.example"):
+                    for port in (15530,15533,15535):assert q(port,domain)["status"]=="NXDOMAIN",(port,domain)
+                assert q(15533,"ad-allowed.example")["answers"]==["198.18.0.10"]
             assert q(15533,"allow.example")["answers"]==["198.18.0.10"]
             assert q(15530,"allow.example")["answers"]==["192.0.2.10"]
             assert q(15533,"force-cn.example")["answers"]==["192.0.2.10"]
