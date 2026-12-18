@@ -23,6 +23,7 @@ from pathlib import Path
 import engine as e
 import migration as m
 import production as legacy
+import ads_v3
 
 STATE=Path("/etc/tgeek-dns-engine/v22")
 BACKUPS=Path("/root/tgeek-dns-integration")
@@ -45,7 +46,8 @@ PROXY=5533
 DIRECT=5335
 LOCAL=5354
 API=9091
-AWA="https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Mosdns_v5-Only.Ads.txt"
+AWA=ads_v3.AWA
+YOUTUBE=ads_v3.YOUTUBE
 SENTINEL="full:tgeek-empty-rule.invalid"
 RULES=("allow","block","domestic","foreign")
 BOOTSTRAP_DOH=["https://223.5.5.5/dns-query","https://223.6.6.6/dns-query"]
@@ -53,7 +55,7 @@ NODE_DOH=[x+"#DIRECT" for x in BOOTSTRAP_DOH]
 NATIVE_SOURCE=("mosdns.config.adblock","mosdns.config.ad_source","mosdns.config.apple_optimization")
 REAPPLY=("group","cache_size","persistent_cache","domestic_dns","foreign_dns","concurrency","ttl_min","ttl_max","prefer_ipv4","log_level")
 DEFAULTS={"prefer_ipv4":False,"log_level":"inherit","domestic_dns":"both","foreign_dns":"both","concurrency":2,"ttl_min":0,"ttl_max":0,"group":"🚀 默认代理","cache_size":16000,"persistent_cache":False,
-          "awa":False,"subscriptions":[],"auto_update":False,
+          "awa":True,"youtube":False,"subscriptions":[],"auto_update":True,"download_mode":"auto",
           "rules":{k:[] for k in RULES}}
 MAC=re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",re.I)
 IFACE=re.compile(r"[A-Za-z0-9_.:@-]{1,15}")
@@ -199,8 +201,9 @@ def settings(obj=None):
     for k in ("ttl_min","ttl_max"):
         if type(d[k])!=int or not 0<=d[k]<=86400:raise e.Blocked("TTL 范围 0–86400")
     if d["ttl_max"] and d["ttl_min"]>d["ttl_max"]:raise e.Blocked("最小 TTL 不得大于最大 TTL")
+    if d["download_mode"] not in ("auto","direct","proxy"):raise e.Blocked("下载方式无效")
     if d["log_level"] not in ("inherit","error","warn","info","debug"):raise e.Blocked("日志级别无效")
-    for k in ("prefer_ipv4","persistent_cache","awa","auto_update"):
+    for k in ("prefer_ipv4","persistent_cache","awa","youtube","auto_update"):
         if type(d[k])!=bool:raise e.Blocked("开关类型无效")
     if not isinstance(d["subscriptions"],list) or len(d["subscriptions"])>5:raise e.Blocked("最多五个自定义订阅")
     d["subscriptions"]=list(dict.fromkeys(validate_url(u) for u in d["subscriptions"]))
@@ -318,14 +321,18 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
         P("tg22_cn","sequence",[S("metrics_collector tg22_cn")]+([S("prefer_ipv4")] if opts["prefer_ipv4"] else [])+[S("$lazy_cache"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7")]+ttl+[S("accept","has_resp"),S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7")]+ttl+[S("accept","has_resp"),S("reject 2")]),
         P("tg22_uncached","sequence",[S("metrics_collector tg22_ddns"),S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("reject 2")]),
         P("tg22_foreign_path","sequence",[S("metrics_collector tg22_foreign"),S("$tg22_nikki_upstream"),S("accept","has_resp"),S("reject 2")])])
+    if apple and "geosite_apple" in tags:
+        # Dedicated Ali-only terminal sequence; separate cache prevents inherited foreign/Tencent answers.
+        plugins.extend([P("tg30_apple_cache","cache",{"size":2000,"lazy_cache_ttl":0}),P("tg30_apple_upstream","forward",{"concurrent":1,"upstreams":copy.deepcopy(e.DOMESTIC[:1])}),P("tg30_apple","sequence",[S("metrics_collector tg30_apple"),S("$tg30_apple_cache"),S("accept","has_resp"),S("$tg30_apple_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("reject 2")])])
+    apple_route=[S("goto tg30_apple","qname $geosite_apple")] if apple and "geosite_apple" in tags else []
     uncached=[S("goto tg22_uncached","qname $ddnslist")] if "ddnslist" in tags else []
     # Both main and DIRECT are terminal domestic-only. Do not cache fake-IP in native cache.
-    plugins.append(P("tg22_bypass","sequence",copy.deepcopy(common)+uncached+[S("goto tg22_cn")]))
+    plugins.append(P("tg22_bypass","sequence",copy.deepcopy(common)+uncached+apple_route+[S("goto tg22_cn")]))
     route=copy.deepcopy(common)+uncached+[S("goto tg22_cn","qname $tg22_domestic")]
     if "whitelist" in tags:route.append(S("goto tg22_cn","qname $whitelist"))
     route.append(S("goto tg22_foreign_path","qname $tg22_foreign"))
     if "greylist" in tags:route.append(S("goto tg22_foreign_path","qname $greylist"))
-    if apple and "geosite_apple" in tags:route.append(S("goto tg22_cn","qname $geosite_apple"))
+    route.extend(apple_route)
     route.extend([S("goto tg22_cn","qname $geosite_cn"),S("goto tg22_foreign_path")])
     plugins.append(P("tg22_proxy","sequence",route))
     plugins.append(P("tg22_direct","sequence",[S("metrics_collector tg22_direct"),S("goto tg22_bypass")]))
@@ -990,7 +997,7 @@ def confirm(j):
     if int(time.time())>=j["deadline"]:raise e.Blocked("确认超时")
     sync_sets(acl);j["state"]="committed";j["error"]=None;journal(j)
 
-def download(url):
+def download_direct(url,source=None):
     url=validate_url(url);u=urllib.parse.urlsplit(url)
     if not shutil.which("curl"):raise e.Blocked("订阅更新需 curl")
     try:addresses={a[4][0] for a in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)}
@@ -1008,17 +1015,25 @@ def download(url):
         e.run(["curl","-fSs","--noproxy","*","--proto","=https","--max-redirs","0","--connect-timeout","10",
                "--max-time","30","--max-filesize","3000000","--resolve",f"{u.hostname}:443:{dial}","-o",str(p),"--",url],seconds=35)
         if p.stat().st_size>3_000_000:raise e.Blocked("订阅过大")
-        return canonical_domains(p.read_text(encoding="utf-8-sig"),ads=True)
+        return ads_v3.normalize(p.read_text(encoding="utf-8-sig"),canonical_domains,youtube=source=="youtube")
 
-def refresh_ads(opts):
-    sources=([AWA] if opts["awa"] else [])+opts["subscriptions"]
-    items=set();counts=[]
-    for url in sources:
-        rows=download(url)
-        if len(rows)<10:raise e.Blocked("订阅规则过少，保留上一版本")
-        items.update(rows);counts.append(len(rows))
-        if len(items)>50000:raise e.Blocked("合并规则超过 50000 条")
-    return sorted(items),counts
+def download(url,source=None,mode="auto"):
+    # Proxy fallback is restricted to exact trusted preset URLs; custom feeds retain pinned public-IP validation.
+    if mode!="proxy":
+        try:return download_direct(url,source)
+        except e.Blocked:
+            if mode!="auto" or url not in (AWA,YOUTUBE):raise
+    if url not in (AWA,YOUTUBE):raise e.Blocked("代理下载仅支持预设可信订阅")
+    with tempfile.TemporaryDirectory(prefix="tgeek-ad-") as td:
+        p=Path(td)/"source"
+        e.run(["curl","-fSs","--noproxy","","--proxy","http://127.0.0.1:7890","--proto","=https","--max-redirs","0",
+               "--connect-timeout","8","--max-time","20","--max-filesize","3000000","-o",str(p),"--",url],seconds=25)
+        if p.stat().st_size>3_000_000:raise e.Blocked("订阅过大")
+        return ads_v3.normalize(p.read_text(encoding="utf-8-sig"),canonical_domains,youtube=source=="youtube")
+
+def refresh_ads(opts, target=None, rollback=False):
+    state=read(STATE/"ad-sources.json",{})
+    return ads_v3.evolve(state,ads_v3.sources(opts),lambda url,key:download(url,key,opts["download_mode"]),target=target,rollback=rollback)
 
 def restart_rules(j):
     if not active(j):return
@@ -1026,48 +1041,43 @@ def restart_rules(j):
     pause()
     legacy.svc("mosdns","restart");native_rule_files(e.load(CUSTOM));health()
 
-def update_ads():
+def update_ads(target=None,rollback=False):
     private(STATE);opts=settings();d=rule_dir();p=d/"ads.txt"
     j=read(JOURNAL,{})
     if active(j) and j["state"]!="committed":raise e.Blocked("试运行/回退中不更新规则")
     last=read(UPDATE,{})
     old=p.read_text() if p.is_file() else SENTINEL+"\n"
+    old_state=read(STATE/"ad-sources.json",{})
     try:
-        rows,counts=refresh_ads(opts)
-        old_count=len([s for s in old.splitlines() if s and s!=SENTINEL])
-        if rows and old_count>=100 and len(rows)<old_count//2 and last.get("source_count")==len(counts):
-            raise e.Blocked("规则数量异常减少，保留上一版本")
-        write(p,"\n".join(rows or [SENTINEL])+"\n")
-        try:restart_rules(j)
-        except (e.Blocked,OSError):
-            write(p,old)
-            if active(j):legacy.svc("mosdns","restart")
-            raise
-        for i in (2,1):
-            src=d/f"ads.previous.{i}"
-            if src.is_file():write(d/f"ads.previous.{i+1}",src.read_text())
-        write(d/"ads.previous.1",old)
-        report={"ok":True,"updated":int(time.time()),"count":len(rows),"source_count":len(counts),"counts":counts}
+        state,rows,reports=refresh_ads(opts,target,rollback)
+        configured=ads_v3.sources(opts)
+        missing=[key for key,url,on in configured if on and not state.get(key,{}).get("rows")]
+        # V2 aggregate is unattributed: never remove it before every enabled source has a valid independent version.
+        unattributed=not old_state and any(x and x!=SENTINEL for x in old.splitlines())
+        pending=bool(missing and (unattributed or last.get("migration_pending")))
+        if not pending:
+            write(p,"\n".join(rows or [SENTINEL])+"\n")
+            try:
+                if p.read_text()!=old:restart_rules(j)
+            except (e.Blocked,OSError):
+                write(p,old)
+                if active(j):legacy.svc("mosdns","restart")
+                raise
+        save(STATE/"ad-sources.json",state)
+        failed=[key for key,report in reports.items() if not report["ok"]]
+        report={"ok":not failed and not pending,"partial":bool(failed),"migration_pending":pending,
+                "attempted":int(time.time()),"updated":int(time.time()) if not pending else last.get("updated",0),
+                "count":len(rows) if not pending else len([x for x in old.splitlines() if x and x!=SENTINEL]),
+                "sources":ads_v3.public_status(state,configured,reports),"error":"部分订阅未成功；保留各源有效版本" if failed or pending else None}
     except (e.Blocked,OSError,ValueError,UnicodeError) as ex:
         report=dict(last,ok=False,error=str(ex) if isinstance(ex,e.Blocked) else "订阅下载或规则校验失败",attempted=int(time.time()))
     save(UPDATE,report)
     if not report["ok"]:raise e.Blocked(report["error"])
     return report
 
-def rollback_ads():
-    d=rule_dir();p=d/"ads.txt";prior=d/"ads.previous.1"
-    if not prior.is_file():raise e.Blocked("没有上一版广告规则")
-    j=read(JOURNAL,{})
-    if active(j) and j["state"]!="committed":raise e.Blocked("试运行/回退中不修改广告规则")
-    old=p.read_text();previous=prior.read_text()
-    canonical_domains(previous,ads=True,limit=50000)
-    write(p,previous)
-    try:restart_rules(j)
-    except (e.Blocked,OSError):
-        write(p,old)
-        if active(j):legacy.svc("mosdns","restart")
-        raise
-    write(prior,old);save(UPDATE,{"ok":True,"updated":int(time.time()),"count":len([x for x in previous.splitlines() if x!=SENTINEL])})
+def rollback_ads(target=None):
+    if not target:raise e.Blocked("请选择需要回退的广告源")
+    return update_ads(target,rollback=True)
 
 def save_settings(obj):
     private(STATE)
@@ -1120,6 +1130,7 @@ def status():
             "error":j.get("error") if state!="rolled_back" else None,"rollback_errors":j.get("rollback_errors",[]),"last_failure":j.get("last_failure"),"failure_log":j.get("failure_log"),
             "trial_until":j.get("deadline") if state=="trial" else None,"sync":sync,"ad_update":read(UPDATE,{}),
             "native_mosdns":e.run(["/etc/init.d/mosdns","status"],required=False),
+            "ad_sources":ads_v3.public_status(read(STATE/"ad-sources.json",{}),ads_v3.sources(opts)),
             "native_options":{"adblock":legacy.get("mosdns.config.adblock")=="1","apple":legacy.get("mosdns.config.apple_optimization")=="1"}}
     # Avoid stale success after a monitor failure/window.
     if not result["active"]:result["sync"]={"ok":False,"reason":"联合配置尚未启用"}
@@ -1165,7 +1176,7 @@ def monitor():
                 sync_sets(acl)
                 save(SYNC,{"ok":True,"at":int(time.time()),"mac_count":len(acl["macs"]),"families":acl["families"],"interfaces":len(acl["interfaces"])})
             today=time.strftime("%Y-%m-%d")
-            if j["state"]=="committed" and opts["auto_update"] and (opts["awa"] or opts["subscriptions"]) and time.strftime("%H:%M")>="04:30" and today!=last_update_date:
+            if j["state"]=="committed" and opts["auto_update"] and (opts["awa"] or opts["youtube"] or opts["subscriptions"]) and time.strftime("%H:%M")>="04:30" and today!=last_update_date:
                 ad=read(UPDATE,{})
                 last_update_date=today
                 if time.strftime("%Y-%m-%d",time.localtime(max(ad.get("updated",0),ad.get("attempted",0))))!=today:
@@ -1215,7 +1226,7 @@ def main(action,payload=None):
             if not active(j):raise e.Blocked("没有活动联合配置")
             restore(j,partial=False)
         elif action=="settings":return save_settings(payload)
-        elif action=="update":return update_ads()
-        elif action=="ads-rollback":rollback_ads()
+        elif action=="update":return update_ads(payload)
+        elif action=="ads-rollback":return rollback_ads(payload)
         else:raise e.Blocked("未知联合配置操作")
         return status()

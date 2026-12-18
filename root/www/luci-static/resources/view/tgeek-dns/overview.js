@@ -19,18 +19,18 @@ return view.extend({
     load:function(){return readStatus();},
     render:function(initial){
         var data=initial||{}, self=this, pending=false, dynamic=div('td22-dynamic',[]), jobbar=div('td22-job',[]);
-        var buttons={}, inputs={}, groups=[];
+        var buttons={}, inputs={}, groups=[], page="entry";
         var style=E('style',{},['.td22-wrap{display:grid;gap:12px}.td22-card{border:1px solid var(--border-color,#d5d9e0);border-radius:9px;padding:15px;min-width:0}.td22-card h3{margin:0 0 12px;font-size:16px}.td22-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}.td22-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.td22-kv{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border-color,#d5d9e0);overflow-wrap:anywhere}.td22-field{display:grid;gap:6px;align-content:start}.td22-field small{opacity:.76}.td22-field textarea{width:100%;min-height:100px;resize:vertical;box-sizing:border-box}.td22-field select,.td22-field input[type=number]{max-width:100%}.td22-good{color:#16834a;font-weight:600}.td22-bad{color:#bd3434;font-weight:600}.td22-warn{color:#bd741c}.td22-job{padding:5px 0}.td22-dynamic{display:grid;gap:12px}']);
         function msg(t){ui.addNotification(null,E('p',{},[t]));}
-        function launch(action,confirm,payload){
+        function launch(action,confirm,payload,source){
             if(pending)return;
             pending=true;refresh(data);
-            return startJob(action,!!confirm,'',payload?JSON.stringify(payload):'').then(function(r){
+            return startJob(action,!!confirm,source||'',payload?JSON.stringify(payload):'').then(function(r){
                 if(!r.ok)msg(r.message||'无法启动任务');
             }).catch(function(){msg('RPC 请求失败');}).finally(function(){pending=false;return readStatus().then(refresh);});
         }
-        function ask(action,title,description,payload){
-            ui.showModal(title,[E('p',{},[description]),E('p',{'class':'td22-warn'},['请使用局域网 IP 或现场控制台。操作期间不要调整网络配置。']),div('td22-actions',[btn('取消',ui.hideModal,false),btn('确认',function(){ui.hideModal();launch(action,true,payload);},true)])]);
+        function ask(action,title,description,payload,source){
+            ui.showModal(title,[E('p',{},[description]),E('p',{'class':'td22-warn'},['请使用局域网 IP 或现场控制台。操作期间不要调整网络配置。']),div('td22-actions',[btn('取消',ui.hideModal,false),btn('确认',function(){ui.hideModal();launch(action,true,payload,source);},true)])]);
         }
         function act(id,label,fn,primary){var b=btn(label,fn,primary);buttons[id]=b;return b;}
         function checkBox(){return E('input',{'type':'checkbox'});}
@@ -43,7 +43,7 @@ return view.extend({
         inputs.concurrency=select([['1','1'],['2','2']]);
         ['ttl_min','ttl_max'].forEach(function(k){inputs[k]=E('input',{'type':'number','min':0,'max':86400,'class':'cbi-input-text'});});
         inputs.prefer_ipv4=checkBox();inputs.log_level=select([['inherit','继承原版'],['error','错误'],['warn','警告'],['info','信息'],['debug','调试']]);
-        inputs.persist=checkBox();inputs.awa=checkBox();inputs.auto=checkBox();inputs.subscriptions=ta();
+        inputs.persist=checkBox();inputs.awa=checkBox();inputs.youtube=checkBox();inputs.download_mode=select([["auto","自动（预设源直连失败则代理）"],["direct","仅直连"],["proxy","仅预设源 Nikki 7890"]]);inputs.auto=checkBox();inputs.subscriptions=ta();
         ['allow','block','domestic','foreign'].forEach(function(k){inputs[k]=ta();});
         function groupOptions(names,value){
             var list=Array.isArray(names)?names.slice():[];
@@ -60,13 +60,13 @@ return view.extend({
             inputs.domestic_dns.value=s.domestic_dns||'both';inputs.foreign_dns.value=s.foreign_dns||'both';inputs.concurrency.value=String(s.concurrency||2);
             inputs.ttl_min.value=s.ttl_min||0;inputs.ttl_max.value=s.ttl_max||0;
             inputs.prefer_ipv4.checked=!!s.prefer_ipv4;inputs.log_level.value=s.log_level||'inherit';
-            inputs.persist.checked=!!s.persistent_cache;inputs.awa.checked=!!s.awa;inputs.auto.checked=!!s.auto_update;
+            inputs.persist.checked=!!s.persistent_cache;inputs.awa.checked=!!s.awa;inputs.youtube.checked=!!s.youtube;inputs.download_mode.value=s.download_mode||"auto";inputs.auto.checked=!!s.auto_update;
             inputs.subscriptions.value=(s.subscriptions||[]).join('\n');
             ['allow','block','domestic','foreign'].forEach(function(k){inputs[k].value=((s.rules||{})[k]||[]).join('\n');});
         }
         function collect(){
             var s={prefer_ipv4:inputs.prefer_ipv4.checked,log_level:inputs.log_level.value,domestic_dns:inputs.domestic_dns.value,foreign_dns:inputs.foreign_dns.value,concurrency:Number(inputs.concurrency.value),ttl_min:Number(inputs.ttl_min.value),ttl_max:Number(inputs.ttl_max.value),group:inputs.group.value,cache_size:Number(inputs.cache.value),persistent_cache:inputs.persist.checked,
-                awa:inputs.awa.checked,auto_update:inputs.auto.checked,subscriptions:inputs.subscriptions.value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean),rules:{}};
+                awa:inputs.awa.checked,youtube:inputs.youtube.checked,download_mode:inputs.download_mode.value,auto_update:inputs.auto.checked,subscriptions:inputs.subscriptions.value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean),rules:{}};
             ['allow','block','domestic','foreign'].forEach(function(k){s.rules[k]=inputs[k].value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean);});
             return s;
         }
@@ -142,11 +142,12 @@ return view.extend({
                     lines(restore.conflicts)
                 ]),
                 card('广告规则运行与更新',[
-                    kv('原版广告过滤',(s.native_options||{}).adblock?'启用':'关闭'),kv('原版 Apple 优化',(s.native_options||{}).apple?'启用':'关闭'),kv('补充订阅有效规则',ads.count==null?'未更新':ads.count),kv('最近成功更新',ads.updated?new Date(ads.updated*1000).toLocaleString():'未执行'),
+                    kv('原版广告过滤',(s.native_options||{}).adblock?'启用':'关闭'),kv('原版 Apple 优化',(s.native_options||{}).apple?'启用 · Ali DoH':'关闭'),kv('补充订阅有效规则',ads.count==null?'未更新':ads.count),kv('最近成功更新',ads.updated?new Date(ads.updated*1000).toLocaleString():'未执行'),
                     ads.last_failure?E('p',{},['上一轮失败原因：'+s.last_failure]):E('span'),
                     s.error?E('p',{'class':'td22-bad'},[ads.error]):E('span'),
-                    div('td22-actions',[act('update','立即更新广告规则',function(){ask('native-update','更新广告订阅','使用已保存的订阅配置，校验并备份旧规则；活动状态会短暂重启原版 MosDNS。');},true),act('adback','回退上一份广告规则',function(){ask('native-ads-rollback','回退广告规则','恢复上一份补充广告规则并验证。');},false)])
+                    div('td22-actions',[act('update','立即更新广告规则',function(){ask('native-update','更新广告订阅','使用已保存的订阅配置，校验并备份旧规则；活动状态会短暂重启原版 MosDNS。');},true),E('span',{},['单源回退请在下方对应订阅操作'])])
                 ]),
+                card('独立订阅状态',[(s.ad_sources||[]).length?div('td22-grid',s.ad_sources.map(function(src){var last=(ads.sources||[]).filter(function(x){return x.id===src.id;})[0]||{};return div('td22-field',[E('strong',{},[src.id==='awa'?'秋风 AWAvenue':src.id==='youtube'?'YouTube 专项':src.id]),E('small',{},[src.url]),kv('状态',src.enabled?'启用':'停用'),kv('规则数量',src.count||0),kv('最后更新',src.updated?new Date(src.updated*1000).toLocaleString():'未更新'),kv('最近结果',last.last?(last.last.ok?'成功':last.last.error||'失败'):'未执行'),div('td22-actions',[E('button',{'class':'btn cbi-button','type':'button','disabled':busy||!src.enabled||(active&&s.state!=='committed')?'disabled':null,'click':function(){ask('native-update','独立更新','仅更新该订阅，失败保留旧规则。',null,src.id);}},['下载 / 更新']),E('button',{'class':'btn cbi-button','type':'button','disabled':busy||!src.enabled||!src.history||(active&&s.state!=='committed')?'disabled':null,'click':function(){ask('native-ads-rollback','独立回退','仅回退该来源。',null,src.id);}},['回退'])])]);})):E('p',{},['暂无订阅'])]),
                 card('旧补丁迁移',[
                     kv('迁移状态',statusName(m.state)),lines(scan.blockers),lines(scan.actions),
                     div('td22-actions',[act('scan','扫描旧补丁',function(){launch('scan',false);},false),act('migrate','确认迁移',function(){ask('apply','清理旧补丁','先备份，仅恢复已核验的旧补丁；可能短暂重启服务。');},true),act('mback','回退旧迁移',function(){ask('rollback','恢复旧迁移','仅在确实需要恢复旧补丁时执行。');},false)])
@@ -163,6 +164,7 @@ return view.extend({
             disable('mback',busy||active||s.old_production_active||m.state!=='committed');
             disable('save',busy||(active&&s.state!=='committed')||s.old_production_active);
             ['group','cache','persist','domestic_dns','foreign_dns','concurrency','ttl_min','ttl_max','prefer_ipv4','log_level'].forEach(function(k){inputs[k].disabled=active;});
+            showPage();
         }
         var configuration=card('原生 DNS 联合配置参数',[
             div('td22-grid',[field('国外 DNS 代理组',inputs.group,'只配置 DNS 出口，不修改网站流量代理组。'),field('国内缓存容量',inputs.cache),field('持久缓存',inputs.persist,'使用独立的国内缓存文件，不混用旧 Fake-IP 缓存。')]),
@@ -175,13 +177,19 @@ return view.extend({
             div('td22-grid',[field('广告放行白名单',inputs.allow),field('自定义黑名单',inputs.block),field('强制国内 DNS',inputs.domestic),field('指定国外 DNS（进入 Nikki）',inputs.foreign)])
         ]);
         var sources=card('广告订阅及更新配置',[
-            field('AWAvenue 秋风 · Only.Ads',inputs.awa,'附加纯广告规则，原生广告列表继续保留。'),
-            field('HTTPS 自定义订阅（最多五个）',inputs.subscriptions,'MosDNS 域名规则格式；不支持 AdGuard 完整语法或正则。'),
+            field('AWAvenue 秋风',inputs.awa,'官方 MosDNS v5 规则；原生 GeoSite 广告规则继续保留。'),
+            field('YouTube 专项（实验）',inputs.youtube,'默认关闭，仅精确域名；可能影响正常播放，不能保证过滤视频广告。'),
+            field('HTTPS 自定义订阅（最多五个）',inputs.subscriptions,'支持 MosDNS、Hosts、有限 AdGuard / Clash 域名规则；不支持正则和复杂语法。'),
+            field('订阅下载方式',inputs.download_mode,'代理下载仅允许两个固定预设源，仍验证 TLS；自定义来源仅固定公网 IP 直连。'),
             field('每日自动更新（04:30 后）',inputs.auto,'仅已确认联合运行时调度。保存订阅变更后点击立即更新，失败保留旧版有效规则。'),
             div('td22-actions',[act('save','保存配置',function(){ask('native-settings','保存配置','规则修改会在已确认联合运行时短暂重启原版 MosDNS；订阅源变更需执行更新。',collect());},true),btn('重新读取已保存配置',fill,false)])
         ]);
+        var tabDefs=[['entry','DNS 入口管理'],['split','DNS 智能分流'],['guard','DNS 防泄露'],['monitor','DNS 实时检测'],['audit','恢复与审计']];
+        var tabs=div('td22-actions',tabDefs.map(function(t){return btn(t[1],function(){page=t[0];showPage();},false);}));
+        
+        function showPage(){var map=['entry','entry','guard','monitor','monitor','audit','split','split','audit'];Array.from(dynamic.children).forEach(function(x,i){x.style.display=map[i]===page?'':'none';});[configuration,rules,sources].forEach(function(x){x.style.display=page==='split'?'':'none';});Array.from(tabs.children).forEach(function(x,i){x.classList.toggle('cbi-button-action',tabDefs[i][0]===page);x.setAttribute('aria-pressed',String(tabDefs[i][0]===page));});}
         fill();refresh(data);
-        var root=div('td22-wrap',[style,E('h2',{},['TGEEK DNS Engine · 原生联合配置']),jobbar,dynamic,configuration,rules,sources]);
+        var root=div('td22-wrap',[style,E('h2',{},['TGEEK DNS Engine · V3 开发预览']),tabs,jobbar,dynamic,configuration,rules,sources]);
         poll.add(function(){return readStatus().then(refresh);},5);
         return root;
     }

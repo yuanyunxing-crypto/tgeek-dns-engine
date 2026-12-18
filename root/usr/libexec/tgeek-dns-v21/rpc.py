@@ -91,9 +91,14 @@ def start(arg):
         raw=arg.get("settings","")
         if not isinstance(raw,str) or len(raw)>262144:return {"ok":False,"message":"配置过大"}
         payload=native.settings(json.loads(raw))
+    if action in ("native-update","native-ads-rollback"):
+        payload=arg.get("group") or None
+        if payload is not None and payload not in {row[0] for row in native.ads_v3.sources(native.settings()) if row[2]}:return {"ok":False,"message":"无效或未启用的广告源"}
+        if action=="native-ads-rollback" and not payload:return {"ok":False,"message":"请选择广告源"}
     with launch_lock():
         if job_state().get("state")=="running":return {"ok":False,"message":"已有后台任务运行"}
         job={"id":secrets.token_hex(12),"action":action,"state":"running","started":int(time.time())}
+        if action in ("native-update","native-ads-rollback") and payload:job["source"]=payload
         if action=="native-settings":
             payload_file=BASE/("settings-"+job["id"]+".json")
             e.atomic_json(payload_file,payload)
@@ -115,6 +120,7 @@ def worker(job_id,action):
     # Do not impose a timeout on migration: killing the transaction mid-rollback is unsafe.
     try:
         cmd=["/usr/bin/tgeek-dns"]+COMMANDS[action]
+        if action in ("native-update","native-ads-rollback") and j.get("source"):cmd+=["--source",j["source"]]
         payload_file=None
         if action=="native-settings":
             payload_file=BASE/("settings-"+job_id+".json")

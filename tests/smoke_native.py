@@ -41,7 +41,7 @@ def main():
             (volatile/name).write_text(old_geo[name])
         assert n.native_rule_files(cfg,roots=(str(stage)+"/",))==imports
         for p in cfg["plugins"]:
-            if p["tag"]=="tg22_cn_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"udp://127.0.0.1:{cn.server_address[1]}"}]}
+            if p["tag"] in ("tg22_cn_upstream","tg30_apple_upstream"):p["args"]={"concurrent":1,"upstreams":[{"addr":f"udp://127.0.0.1:{cn.server_address[1]}"}]}
             if p["tag"]=="tg22_nikki_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{nik.server_address[1]}"}]}
             if p["tag"]=="tg22_lan_upstream":p["args"]={"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{lan.server_address[1]}"}]}
         with mosdns(sys.argv[1],cfg,stage):

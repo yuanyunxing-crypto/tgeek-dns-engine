@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "2.2.0-r6"
+VERSION = "3.0.0-alpha.1"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")
@@ -429,12 +429,16 @@ def main():
     m.add_argument("--rollback", dest="migration", action="store_const", const="rollback")
     p.add_argument("--group", default=None)
     p.add_argument("--settings-file",default=None)
+    p.add_argument("--source",default=None)
     args = p.parse_args()
     try:
         if args.command.startswith("integration-"):
             import native
             if args.migration or args.group is not None:raise Blocked("invalid integration arguments")
             payload=None
+            if args.source is not None:
+                if args.command not in ("integration-update","integration-ads-rollback"):raise Blocked("invalid source argument")
+                payload=args.source
             if args.command=="integration-settings":
                 if not args.settings_file:raise Blocked("use --settings-file JSON")
                 path=Path(args.settings_file)
