@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TGEEK DNS Engine 2.2.0-r5 — native MosDNS/Nikki configuration coordinator."""
+"""TGEEK DNS Engine 2.2.0-r6 — native MosDNS/Nikki configuration coordinator."""
 import argparse
 import contextlib
 import fcntl
@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "2.2.0-r5"
+VERSION = "2.2.0-r6"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")
@@ -422,7 +422,7 @@ def verify(stage, meta):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("version","check","prepare","test","status","plan","enable","migrate","production-check","production-start","production-confirm","production-stop","production-status","production-group","integration-check","integration-diagnose","integration-apply","integration-confirm","integration-stop","integration-status","integration-settings","integration-update","integration-ads-rollback","integration-monitor","integration-boot-recover"))
+    p.add_argument("command", choices=("version","check","prepare","test","status","plan","enable","migrate","production-check","production-start","production-confirm","production-stop","production-status","production-group","integration-check","integration-diagnose","integration-audit","integration-restore-check","integration-apply","integration-confirm","integration-stop","integration-status","integration-settings","integration-update","integration-ads-rollback","integration-monitor","integration-boot-recover"))
     m = p.add_mutually_exclusive_group()
     m.add_argument("--dry-run", dest="migration", action="store_const", const="dry-run")
     m.add_argument("--apply", dest="migration", action="store_const", const="apply")

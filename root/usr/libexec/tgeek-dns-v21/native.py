@@ -3,6 +3,9 @@
 import contextlib
 import copy
 import ipaddress
+import http.client
+import ssl
+import struct
 import json
 import os
 import re
@@ -45,7 +48,11 @@ API=9091
 AWA="https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Mosdns_v5-Only.Ads.txt"
 SENTINEL="full:tgeek-empty-rule.invalid"
 RULES=("allow","block","domestic","foreign")
-DEFAULTS={"group":"🚀 默认代理","cache_size":16000,"persistent_cache":False,
+BOOTSTRAP_DOH=["https://223.5.5.5/dns-query","https://223.6.6.6/dns-query"]
+NODE_DOH=[x+"#DIRECT" for x in BOOTSTRAP_DOH]
+NATIVE_SOURCE=("mosdns.config.adblock","mosdns.config.ad_source","mosdns.config.apple_optimization")
+REAPPLY=("group","cache_size","persistent_cache","domestic_dns","foreign_dns","concurrency","ttl_min","ttl_max","prefer_ipv4","log_level")
+DEFAULTS={"prefer_ipv4":False,"log_level":"inherit","domestic_dns":"both","foreign_dns":"both","concurrency":2,"ttl_min":0,"ttl_max":0,"group":"🚀 默认代理","cache_size":16000,"persistent_cache":False,
           "awa":False,"subscriptions":[],"auto_update":False,
           "rules":{k:[] for k in RULES}}
 MAC=re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",re.I)
@@ -186,7 +193,14 @@ def settings(obj=None):
     d.update(obj)
     if not legacy.group_valid(d["group"]):raise e.Blocked("代理组名称无效")
     if type(d["cache_size"])!=int or not 1000<=d["cache_size"]<=100000:raise e.Blocked("缓存容量必须为 1000–100000")
-    for k in ("persistent_cache","awa","auto_update"):
+    for k,choices in (("domestic_dns",("both","ali","tencent")),("foreign_dns",("both","cloudflare","google"))):
+        if d[k] not in choices:raise e.Blocked("无效 DNS 上游选项")
+    if type(d["concurrency"])!=int or d["concurrency"] not in (1,2):raise e.Blocked("国内并发仅支持 1 或 2")
+    for k in ("ttl_min","ttl_max"):
+        if type(d[k])!=int or not 0<=d[k]<=86400:raise e.Blocked("TTL 范围 0–86400")
+    if d["ttl_max"] and d["ttl_min"]>d["ttl_max"]:raise e.Blocked("最小 TTL 不得大于最大 TTL")
+    if d["log_level"] not in ("inherit","error","warn","info","debug"):raise e.Blocked("日志级别无效")
+    for k in ("prefer_ipv4","persistent_cache","awa","auto_update"):
         if type(d[k])!=bool:raise e.Blocked("开关类型无效")
     if not isinstance(d["subscriptions"],list) or len(d["subscriptions"])>5:raise e.Blocked("最多五个自定义订阅")
     d["subscriptions"]=list(dict.fromkeys(validate_url(u) for u in d["subscriptions"]))
@@ -197,6 +211,36 @@ def settings(obj=None):
     def names(key):return {x.split(":",1)[1] for x in d["rules"][key]}
     if names("domestic") & names("foreign") or names("allow") & names("block"):raise e.Blocked("存在同名冲突规则，请先修正")
     return d
+
+def domestic_servers(opts):
+    mode=opts["domestic_dns"]
+    return copy.deepcopy(e.DOMESTIC if mode=="both" else [e.DOMESTIC[0 if mode=="ali" else 1]])
+
+def foreign_servers(opts):
+    values=legacy.foreign_servers(opts["group"])
+    mode=opts["foreign_dns"]
+    return values if mode=="both" else [values[0 if mode=="cloudflare" else 1]]
+
+def bootstrap_check():
+    # Fixed IP, system CA verification, no OS DNS resolver or plaintext fallback.
+    result=[]
+    query=struct.pack("!HHHHHH",0x7622,0x0100,1,0,0,0)+b"\x03www\x05baidu\x03com\x00"+struct.pack("!HH",1,1)
+    for url in BOOTSTRAP_DOH:
+        ip=urllib.parse.urlsplit(url).hostname
+        conn=None
+        try:
+            conn=http.client.HTTPSConnection(ip,443,timeout=4,context=ssl.create_default_context())
+            conn.request("POST","/dns-query",body=query,headers={"Content-Type":"application/dns-message","Accept":"application/dns-message"})
+            reply=conn.getresponse()
+            body=reply.read(65536)
+            ident,flags,qd,an,_,_=struct.unpack("!HHHHHH",body[:12])
+            ok=(reply.status==200 and reply.getheader("Content-Type","").split(";")[0].strip().lower()=="application/dns-message" and ident==0x7622 and flags&0x8000 and not flags&0x020f and qd==1 and an>0 and len(body)<65536)
+            result.append({"endpoint":ip,"ok":bool(ok),"reason":"TLS/DoH verified" if ok else "invalid DoH response"})
+        except (OSError,ValueError,http.client.HTTPException,struct.error) as ex:
+            result.append({"endpoint":ip,"ok":False,"reason":type(ex).__name__})
+        finally:
+            if conn:conn.close()
+    return result
 
 def rule_dir():
     d=STATE/"rules";private(d);return d
@@ -246,7 +290,7 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
     cache={"size":opts["cache_size"],"lazy_cache_ttl":0}
     if opts["persistent_cache"]:cache.update(dump_file=str(persistent_path or STATE/"domestic-cache.dump"),dump_interval=600)
     plugins.extend([P("lazy_cache","cache",cache),
-        P("tg22_cn_upstream","forward",{"concurrent":2,"upstreams":copy.deepcopy(e.DOMESTIC)}),
+        P("tg22_cn_upstream","forward",{"concurrent":min(opts["concurrency"],len(domestic_servers(opts))),"upstreams":domestic_servers(opts)}),
         P("tg22_nikki_upstream","forward",{"concurrent":1,"upstreams":[{"addr":"tcp://127.0.0.1:1053"}]}),
         P("tg22_lan_upstream","forward",{"concurrent":1,"upstreams":[{"addr":f"tcp://127.0.0.1:{local}"}]})])
     tags={p["tag"] for p in plugins}
@@ -268,11 +312,12 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
             if ads in tags:common.append(S("reject 3",["qname $"+ads]+allowed))
         common.append(S("accept","has_resp"))
     common.extend([S("goto tg22_local","qname $tg22_private"),S("goto tg22_local","qtype 12")])
+    ttl=[S("ttl %d-%d"%(opts["ttl_min"],opts["ttl_max"]),["has_wanted_ans","rcode 0"])] if opts["ttl_min"] or opts["ttl_max"] else []
     plugins.extend([
         P("tg22_local","sequence",[S("$tg22_lan_upstream"),S("accept","has_resp"),S("reject 2")]),
-        P("tg22_cn","sequence",[S("$lazy_cache"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("reject 2")]),
-        P("tg22_uncached","sequence",[S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("reject 2")]),
-        P("tg22_foreign_path","sequence",[S("$tg22_nikki_upstream"),S("accept","has_resp"),S("reject 2")])])
+        P("tg22_cn","sequence",[S("metrics_collector tg22_cn")]+([S("prefer_ipv4")] if opts["prefer_ipv4"] else [])+[S("$lazy_cache"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7")]+ttl+[S("accept","has_resp"),S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7")]+ttl+[S("accept","has_resp"),S("reject 2")]),
+        P("tg22_uncached","sequence",[S("metrics_collector tg22_ddns"),S("$tg22_cn_upstream"),S("reject 2","resp_ip 198.18.0.0/15 fc00::/7"),S("accept","has_resp"),S("reject 2")]),
+        P("tg22_foreign_path","sequence",[S("metrics_collector tg22_foreign"),S("$tg22_nikki_upstream"),S("accept","has_resp"),S("reject 2")])])
     uncached=[S("goto tg22_uncached","qname $ddnslist")] if "ddnslist" in tags else []
     # Both main and DIRECT are terminal domestic-only. Do not cache fake-IP in native cache.
     plugins.append(P("tg22_bypass","sequence",copy.deepcopy(common)+uncached+[S("goto tg22_cn")]))
@@ -283,12 +328,15 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
     if apple and "geosite_apple" in tags:route.append(S("goto tg22_cn","qname $geosite_apple"))
     route.extend([S("goto tg22_cn","qname $geosite_cn"),S("goto tg22_foreign_path")])
     plugins.append(P("tg22_proxy","sequence",route))
+    plugins.append(P("tg22_direct","sequence",[S("metrics_collector tg22_direct"),S("goto tg22_bypass")]))
     for proto in ("udp","tcp"):
         for label,port,entry in (("main",main,"tg22_bypass"),("proxy",proxy,"tg22_proxy")):
             plugins.append(P(f"tg22_{label}_{proto}",proto+"_server",{"listen":f"{bind}:{port}","entry":entry}))
         for family,addr in (("v4","127.0.0.1"),("v6","[::1]")):
-            plugins.append(P(f"tg22_direct_{family}_{proto}",proto+"_server",{"listen":f"{addr}:{direct}","entry":"tg22_bypass"}))
-    return {"log":copy.deepcopy(original.get("log",{"level":"warn"})),"api":{"http":f"127.0.0.1:{api}"},"plugins":plugins}
+            plugins.append(P(f"tg22_direct_{family}_{proto}",proto+"_server",{"listen":f"{addr}:{direct}","entry":"tg22_direct"}))
+    log=copy.deepcopy(original.get("log",{"level":"warn"}))
+    if opts["log_level"]!="inherit":log["level"]=opts["log_level"]
+    return {"log":log,"api":{"http":f"127.0.0.1:{api}"},"plugins":plugins}
 
 def native_rule_files(cfg,*,roots=("/etc/mosdns/","/var/mosdns/")):
     """Only imported native rule files, not TGEEK-managed rule files created on apply."""
@@ -635,6 +683,10 @@ def preflight():
         if str((original.get("api") or {}).get("http","")).rsplit(":",1)[-1]!="9091":b.append("本预览要求原生统计 API 9091")
         cfg=build_config(original,opts,STATE/"rules",apple=legacy.get("mosdns.config.apple_optimization")=="1",adblock=legacy.get("mosdns.config.adblock")=="1")
         result["geo_export"]=geo_export_plan(cfg,db)
+        result["native_source"]={k:read_key(k) for k in NATIVE_SOURCE}
+        if not b:
+            result["bootstrap"]=bootstrap_check()
+            if not all(x["ok"] for x in result["bootstrap"]):b.append("固定 IP 加密引导 DNS 检测失败；不会回退明文 DNS")
         result["hashes"]=m.file_state(("/etc/config/dhcp","/etc/config/nikki","/etc/config/mosdns","/etc/config/firewall","/etc/config/network",str(CUSTOM),str(INCLUDE),str(e.NATIVE),"/etc/init.d/nikki",str(NIKKI_INCLUDE),str(NIKKI_MIXIN),str(DUMP_SCRIPT)))
         result["settings_hash"]=m.canonical(opts)
         result["routing_hash"]=legacy.runtime_fingerprint(runtime)
@@ -694,10 +746,10 @@ def prepare_uci(runtime,opts,geo=None):
     for kind in ("nameserver","nameserver_policy"):
         for sec in legacy.section_names(kind):updates["nikki."+sec+".enabled"]=(["0"],False)
     new={}
-    for tag,typ,v in (("bootstrap","default-nameserver",legacy.DEFAULT_DNS),
-                      ("nodes","proxy-server-nameserver",legacy.BOOTSTRAP),
+    for tag,typ,v in (("bootstrap","default-nameserver",BOOTSTRAP_DOH),
+                      ("nodes","proxy-server-nameserver",NODE_DOH),
                       ("direct","direct-nameserver",["udp://127.0.0.1:5335#DIRECT"]),
-                      ("foreign","nameserver",legacy.foreign_servers(opts["group"]))):
+                      ("foreign","nameserver",foreign_servers(opts))):
         new["nikki."+PREFIX+tag]={"type":"nameserver","fields":{"enabled":(["1"],False),"type":([typ],False),"nameserver":(v,True)}}
     for i,(k,v) in enumerate(dns_policy(suffixes).items()):
         new["nikki."+PREFIX+"policy"+str(i)]={"type":"nameserver_policy","fields":{"enabled":(["1"],False),"matcher":([k],False),"nameserver":(v,True)}}
@@ -717,9 +769,9 @@ def section_values(new):
 
 def verify_dns(runtime,opts,suffixes):
     dns=runtime.get("dns") or {}
-    expected={"nameserver":legacy.foreign_servers(opts["group"]),
+    expected={"nameserver":foreign_servers(opts),
               "direct-nameserver":["udp://127.0.0.1:5335#DIRECT"],
-              "default-nameserver":legacy.DEFAULT_DNS,"proxy-server-nameserver":legacy.BOOTSTRAP,
+              "default-nameserver":BOOTSTRAP_DOH,"proxy-server-nameserver":NODE_DOH,
               "nameserver-policy":dns_policy(suffixes)}
     if any(dns.get(k)!=v for k,v in expected.items()) or dns.get("fallback") or dns.get("proxy-server-nameserver-policy"):
         raise e.Blocked("Nikki 生效 DNS 配置不匹配")
@@ -748,6 +800,9 @@ def health():
             raise e.Blocked("原生 MosDNS 国内 DNS 健康检查失败："+str(port)+"（"+last+"；服务 "+(state or "未知")+"）")
     if not legacy.query_ok(PROXY,"127.0.0.1","www.google.com",real=False):
         raise e.Blocked("Nikki 国外 DNS 转发未通过")
+    txt=e.run(["dig","@127.0.0.1","-p",str(PROXY),"google.com","TXT","+tcp","+time=5","+tries=1","+noall","+comments","+answer"],seconds=9,required=False)
+    if not re.search(r"status:\s*NOERROR\b",txt or "") or not re.search(r"(?m)^google\.com\.\s+\d+\s+IN\s+TXT\s+",txt or "",re.I):
+        raise e.Blocked("Nikki 国外真实 TXT 解析未通过；不以 Fake-IP 代替健康验收")
     name="tgeek-local-probe."+str(legacy.get("dhcp.@dnsmasq[0].domain") or "lan")
     if e.query(LOCAL,"127.0.0.1",name)!=e.query(MAIN,"127.0.0.1",name):
         raise e.Blocked("局域网名称转发未通过")
@@ -794,29 +849,36 @@ def journal(j):
 def owned_paths(j):
     return OWNED_PATHS+((NIKKI_MIXIN,) if str(NIKKI_MIXIN) in j.get("manifest",{}) else ())
 
-def restore(j,partial=False):
-    # Native service remains enabled; only the coordinator's own files and DNS keys revert.
-    pause()
+def restore_check(j,partial=False):
+    conflicts=[]
+    if not active(j):return {"safe":False,"conflicts":["没有活动联合配置"],"backup":j.get("backup")}
     d=Path(j["backup"])
-    if d.parent!=BACKUPS or not d.is_dir() or d.is_symlink():raise e.Blocked("联合配置备份目录无效")
+    if d.parent!=BACKUPS or not d.is_dir() or d.is_symlink():
+        return {"safe":False,"conflicts":["联合配置备份目录无效"],"backup":str(d)}
     for f,entry in j["manifest"].items():
-        if entry and e.sha(d/"files"/f.lstrip("/"))!=entry["sha256"]:raise e.Blocked("备份摘要不匹配")
-    # No overwriting device ACL, proxy groups or later edits. Only restore owned keys.
+        p=d/"files"/f.lstrip("/")
+        if entry and (p.is_symlink() or e.sha(p)!=entry["sha256"]):conflicts.append("备份摘要不匹配："+f)
     if not partial:
-        if m.config_changes():
-            j["error"]="存在未提交 UCI 修改；已暂停 DNS 分类";journal(j);raise e.Blocked(j["error"])
+        if m.config_changes():conflicts.append("存在未提交 UCI 修改")
         cur=current_managed(j)
         for k,row in j["keys"].items():
-            if cur[k] not in (row["before"],row["desired"]):
-                j["error"]="管理的 DNS 字段被修改："+k+"；已暂停分类";journal(j);raise e.Blocked(j["error"])
+            if cur[k] not in (row["before"],row["desired"]):conflicts.append("管理的 DNS 字段被修改："+k)
         for f in owned_paths(j):
-            if e.sha(f)!=j["files_after"].get(str(f)):
-                if e.sha(f)!=(j["manifest"][str(f)] or {}).get("sha256"):
-                    j["error"]="管理文件被修改："+str(f);journal(j);raise e.Blocked(j["error"])
-        cur=section_values(j["new"])
-        expected=j.get("new_after",{})
-        if any(v is not None and v!=expected.get(k) for k,v in cur.items()):
-            j["error"]="管理的 Nikki DNS 节点被修改，已暂停分类";journal(j);raise e.Blocked(j["error"])
+            if e.sha(f)!=j["files_after"].get(str(f)) and e.sha(f)!=(j["manifest"][str(f)] or {}).get("sha256"):
+                conflicts.append("管理文件被修改："+str(f))
+        cur=section_values(j["new"]);expected=j.get("new_after",{})
+        for k,v in cur.items():
+            if v is not None and v!=expected.get(k):conflicts.append("管理的 Nikki DNS 节点被修改："+k)
+    return {"safe":not conflicts,"conflicts":conflicts,"backup":str(d)}
+
+def restore(j,partial=False):
+    # Preserve r5 fail-closed rollback, never overwrite unrelated settings.
+    pause()
+    check=restore_check(j,partial)
+    if not check["safe"]:
+        j["error"]="；".join(check["conflicts"])+"；已暂停 DNS 分类"
+        journal(j);raise e.Blocked(j["error"])
+    d=Path(j["backup"])
     j["state"]="rolling_back";j["rollback_errors"]=[];journal(j)
     errors=[]
     def attempt(label,fn):
@@ -912,7 +974,9 @@ def verify_active(j,opts):
         if read_key(k)!=row["desired"]:raise e.Blocked("DNS 配置发生变化："+k)
     if section_values(j["new"])!=j["new_after"]:raise e.Blocked("Nikki DNS 节点配置发生变化")
     verify_dns(legacy.rt(),opts,j["suffixes"])
-    if e.run(["uci","changes","nikki"],required=False):raise e.Blocked("Nikki 存在未提交修改")
+    if any(e.run(["uci","changes",k],required=False) for k in ("mosdns","dhcp","nikki")):raise e.Blocked("存在未提交的 DNS 相关 UCI 修改")
+    for k,v in j.get("plan",{}).get("native_source",{}).items():
+        if read_key(k)!=v:raise e.Blocked("原版规则源参数已改变："+k+"；请先恢复再部署")
     acl=classify()
     if acl["interfaces"]!=j.get("plan",{}).get("scope"):raise e.Blocked("Nikki 入站接口改变，请恢复后重新部署")
     if fw_fingerprint()!=j.get("fw_hash"):raise e.Blocked("防泄露规则缺失或发生变化")
@@ -1010,8 +1074,8 @@ def save_settings(obj):
     old=settings();new=settings(obj);j=read(JOURNAL,{})
     if active(j):
         if j["state"]!="committed":raise e.Blocked("试运行或回退中不能调整配置")
-        if any(old[k]!=new[k] for k in ("group","cache_size","persistent_cache")):
-            raise e.Blocked("调整代理组/缓存参数需先安全恢复，再应用联合配置")
+        if any(old[k]!=new[k] for k in REAPPLY):
+            raise e.Blocked("调整 DNS / 高级参数需先安全恢复，再应用联合配置")
         verify_active(j,old)
     write_rules(new)
     try:
@@ -1024,13 +1088,25 @@ def save_settings(obj):
     if PLAN.exists():PLAN.unlink()
     return status()
 
+def path_metrics(s):
+    values={}
+    for line in s.splitlines():
+        found=re.match(r'^mosdns_metrics_collector_query_total\{([^}]+)\}\s+([0-9.eE+-]+)$',line)
+        if found:
+            tag=re.search(r'(?:^|,)name="(tg22_(?:cn|ddns|foreign|direct))"(?:,|$)',found[1])
+            if tag:values[tag[1]]=float(found[2])
+    cn=values.get("tg22_cn")
+    ddns=values.get("tg22_ddns")
+    return {"domestic_queries":cn+(ddns or 0) if cn is not None else None,
+            "foreign_queries":values.get("tg22_foreign"),"direct_queries":values.get("tg22_direct")}
+
 def metrics():
     try:
         op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with op.open("http://127.0.0.1:9091/metrics",timeout=1) as r:s=r.read(1_000_000).decode()
         hits=sum(float(x) for x in re.findall(r"(?m)^[A-Za-z_:]*cache_hit_total(?:\{[^\n]*\})?\s+([0-9.eE+-]+)",s))
         queries=sum(float(x) for x in re.findall(r"(?m)^[A-Za-z_:]*cache_query_total(?:\{[^\n]*\})?\s+([0-9.eE+-]+)",s))
-        return {"cache_hits":hits,"cache_queries":queries or None,"hit_rate":round(hits/queries*100,2) if queries and hits<=queries else None}
+        return {"cache_hits":hits,"cache_queries":queries or None,"hit_rate":round(hits/queries*100,2) if queries and hits<=queries else None,**path_metrics(s)}
     except (OSError,ValueError):return {}
 
 def status():
@@ -1043,7 +1119,8 @@ def status():
             "old_production_active":native,"group":opts["group"],"settings":opts,"backup":j.get("backup"),
             "error":j.get("error") if state!="rolled_back" else None,"rollback_errors":j.get("rollback_errors",[]),"last_failure":j.get("last_failure"),"failure_log":j.get("failure_log"),
             "trial_until":j.get("deadline") if state=="trial" else None,"sync":sync,"ad_update":read(UPDATE,{}),
-            "native_mosdns":e.run(["/etc/init.d/mosdns","status"],required=False)}
+            "native_mosdns":e.run(["/etc/init.d/mosdns","status"],required=False),
+            "native_options":{"adblock":legacy.get("mosdns.config.adblock")=="1","apple":legacy.get("mosdns.config.apple_optimization")=="1"}}
     # Avoid stale success after a monitor failure/window.
     if not result["active"]:result["sync"]={"ok":False,"reason":"联合配置尚未启用"}
     elif time.time()-sync.get("at",0)>=12:result["sync"]={"ok":False,"reason":"分类未同步或超时"}
@@ -1104,6 +1181,16 @@ def monitor():
 def main(action,payload=None):
     if action=="status":return status()
     if action=="monitor":monitor();return {}
+    if action in ("audit","restore-check"):
+        if os.geteuid()!=0:raise e.Blocked("请使用 root 执行检测")
+        private(e.BASE)
+        if action=="audit":
+            import audit
+            result=audit.inspect()
+        else:
+            result=restore_check(read(JOURNAL,{}))
+            result.update(version=e.VERSION,timestamp=int(time.time()))
+        save(e.BASE/("native-"+action+".json"),result);return result
     if action=="diagnose":
         # Do not hold the mutation lock during probes: otherwise live MAC sets
         # could expire during a slow DNS query and bypass the proxy DNS path.

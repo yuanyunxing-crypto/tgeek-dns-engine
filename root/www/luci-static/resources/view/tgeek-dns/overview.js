@@ -37,6 +37,12 @@ return view.extend({
         function ta(){return E('textarea',{'class':'cbi-input-textarea','rows':5,'spellcheck':'false'});}
         inputs.group=E('select',{'class':'cbi-input-select'});
         inputs.cache=E('input',{'class':'cbi-input-text','type':'number','min':1000,'max':100000});
+        function select(options){return E('select',{'class':'cbi-input-select'},options.map(function(x){return E('option',{value:x[0]},[x[1]]);}));}
+        inputs.domestic_dns=select([['both','阿里云 + 腾讯云'],['ali','仅阿里云'],['tencent','仅腾讯云']]);
+        inputs.foreign_dns=select([['both','Cloudflare + Google'],['cloudflare','仅 Cloudflare'],['google','仅 Google']]);
+        inputs.concurrency=select([['1','1'],['2','2']]);
+        ['ttl_min','ttl_max'].forEach(function(k){inputs[k]=E('input',{'type':'number','min':0,'max':86400,'class':'cbi-input-text'});});
+        inputs.prefer_ipv4=checkBox();inputs.log_level=select([['inherit','继承原版'],['error','错误'],['warn','警告'],['info','信息'],['debug','调试']]);
         inputs.persist=checkBox();inputs.awa=checkBox();inputs.auto=checkBox();inputs.subscriptions=ta();
         ['allow','block','domestic','foreign'].forEach(function(k){inputs[k]=ta();});
         function groupOptions(names,value){
@@ -51,12 +57,15 @@ return view.extend({
         function fill(){
             var s=(data.integration||{}).settings||{}, p=data.integration_plan||{};
             groupOptions(p.groups,s.group||'🚀 默认代理');inputs.cache.value=s.cache_size||16000;
+            inputs.domestic_dns.value=s.domestic_dns||'both';inputs.foreign_dns.value=s.foreign_dns||'both';inputs.concurrency.value=String(s.concurrency||2);
+            inputs.ttl_min.value=s.ttl_min||0;inputs.ttl_max.value=s.ttl_max||0;
+            inputs.prefer_ipv4.checked=!!s.prefer_ipv4;inputs.log_level.value=s.log_level||'inherit';
             inputs.persist.checked=!!s.persistent_cache;inputs.awa.checked=!!s.awa;inputs.auto.checked=!!s.auto_update;
             inputs.subscriptions.value=(s.subscriptions||[]).join('\n');
             ['allow','block','domestic','foreign'].forEach(function(k){inputs[k].value=((s.rules||{})[k]||[]).join('\n');});
         }
         function collect(){
-            var s={group:inputs.group.value,cache_size:Number(inputs.cache.value),persistent_cache:inputs.persist.checked,
+            var s={prefer_ipv4:inputs.prefer_ipv4.checked,log_level:inputs.log_level.value,domestic_dns:inputs.domestic_dns.value,foreign_dns:inputs.foreign_dns.value,concurrency:Number(inputs.concurrency.value),ttl_min:Number(inputs.ttl_min.value),ttl_max:Number(inputs.ttl_max.value),group:inputs.group.value,cache_size:Number(inputs.cache.value),persistent_cache:inputs.persist.checked,
                 awa:inputs.awa.checked,auto_update:inputs.auto.checked,subscriptions:inputs.subscriptions.value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean),rules:{}};
             ['allow','block','domestic','foreign'].forEach(function(k){s.rules[k]=inputs[k].value.split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean);});
             return s;
@@ -71,10 +80,14 @@ return view.extend({
             jobbar.replaceChildren(E('p',{},['后台任务：'+statusName(j.state)+' · '+(j.message||'就绪')]));
             var report=data.integration_result||{}, diag=data.diagnostic||{};
             if(diag.version!==data.version)diag={};
+            var audit=data.audit||{}, restore=data.restore_check||{};
+            if(audit.version!==data.version)audit={};
+            if(restore.version!==data.version||restore.backup!==s.backup)restore={};
             if(report.ok===false)jobbar.appendChild(E('p',{'class':'td22-bad'},[report.message||'操作未通过']));
             dynamic.replaceChildren(
                 card('联合运行状态',[
-                    div('td22-grid',[kv('版本',data.version||'—'),kv('原版 MosDNS',s.native_mosdns||'未知'),kv('配置状态',statusName(s.state)),kv('代理组',s.group||'—'),kv('国内缓存命中累计',met.cache_hits==null?'待采集':met.cache_hits),kv('国内缓存命中率',met.hit_rate==null?'暂无':met.hit_rate+'%')]),
+                    div('td22-grid',[kv('版本',data.version||'—'),kv('原版 MosDNS',s.native_mosdns||'未知'),kv('配置状态',statusName(s.state)),kv('代理组',s.group||'—'),kv('国内缓存命中累计',met.cache_hits==null?'待采集':met.cache_hits),kv('国内缓存命中率',met.hit_rate==null?'暂无':met.hit_rate+'%'),kv('国内解析路径',met.domestic_queries==null?'待采集':met.domestic_queries),kv('国外转发路径',met.foreign_queries==null?'待采集':met.foreign_queries),kv('DIRECT 回流请求',met.direct_queries==null?'待采集':met.direct_queries)]),
+                    E('small',{},['统计为本次 MosDNS 进程累计；DIRECT 回流与国内解析可能重叠，含自检及缓存请求，不等于真实 WAN 包数。']),
                     E('p',{'class':sync.ok?'td22-good':'td22-warn'},[sync.ok?'Nikki MAC 分类已核验，共 '+sync.mac_count+' 个设备；'+(sync.families||[]).join(' / '):(sync.reason||'分类未启用')]),
                     s.backup?E('p',{},['备份：'+s.backup]):E('span'),
                     s.trial_until?E('p',{'class':'td22-warn'},['确认截止：'+new Date(s.trial_until*1000).toLocaleString()]):E('span'),
@@ -95,7 +108,7 @@ return view.extend({
                     p.proxy_verification?E('p',{'class':p.proxy_verification.ok?'td22-good':'td22-bad'},[(p.proxy_verification.message||'')+' '+(p.proxy_verification.chain||[]).map(function(c){return c.name+' ('+c.type+')';}).join(' → ')]):E('span'),
                     p.tun_dns_plan?E('p',{},[p.tun_dns_plan.message]):E('span'),
                     p.geo_export?E('p',{},['原生 GeoSite 自定义导出标签：'+((p.geo_export.tags||[]).join('、')||'无需追加')+'；已核验规则依赖 '+(p.geo_export.count||0)+' 个。']):E('span'),
-                    lines(p.blockers),lines(p.warnings)
+                    lines((p.bootstrap||[]).map(function(x){return '加密引导 '+x.endpoint+'：'+(x.ok?'TLS/DoH 通过':x.reason); })),lines(p.blockers),lines(p.warnings)
                 ]),
                 card('严格 DNS 防泄露',[
                     kv('保护状态',s.active?(s.guard&&s.guard.intact?(s.guard.ready?'规则已启用 · 分类就绪':'规则已启用 · 分类失效，暂停 DNS'):'异常 · 无法核验规则'):'未启用'),
@@ -113,8 +126,23 @@ return view.extend({
                     })):E('p',{},['尚未执行检测']),
                     E('p',{'class':'td22-warn'},['Fake-IP、端口答复和配置正确均不能证明零泄露。真实终端与 WAN 出口待单独核验。'])
                 ]),
+                card('实际 WAN DNS 出口观察',[
+                    E('p',{},['点击后在 25 秒内于代理设备和绕过设备分别访问网站、执行 DNS 泄露检测。仅采集主路由表默认接口出站 DNS 端口和已知 DoH IP 的包计数；不保存查询名和原始包。需要 tcpdump。']),
+                    div('td22-actions',[act('audit','开始 25 秒 WAN 观察',function(){launch('native-audit',false);},true)]),
+                    audit.timestamp?kv('最近观察',new Date(audit.timestamp*1000).toLocaleString()):E('span'),
+                    E('p',{'class':audit.state==='anomaly'?'td22-bad':'td22-warn'},[audit.message||'尚未观察']),
+                    (audit.rows||[]).length?div('td22-grid',audit.rows.map(function(r){return div('td22-field',[E('strong',{},[r.interface+' · '+(r.limited?'采样受限':r.state)]),
+                        lines(Object.keys(r.counts||{}).map(function(f){var c=r.counts[f];return 'IPv'+f+'：明文53 '+c.plain53+' / 853 '+c.encrypted853+' / 国内DoH '+c.domestic443+' / 国外DoH '+c.foreign443;}))]);})):E('span'),
+                    E('small',{},[audit.scope||'不能识别任意应用 DoH、VPN 或多 WAN 策略路由；未见异常不代表零泄露。'])
+                ]),
+                card('配置冲突与恢复检查',[
+                    E('p',{},['只检查备份摘要、已管理字段和文件，不修改配置、不暂停 DNS。若存在冲突，先现场核对，不强制覆盖。']),
+                    div('td22-actions',[act('restorecheck','检查恢复条件',function(){launch('native-restore-check',false);},false)]),
+                    restore.timestamp?E('p',{'class':restore.safe?'td22-good':'td22-warn'},[(restore.safe?'当前检查允许安全恢复':'恢复存在阻断')+' · '+new Date(restore.timestamp*1000).toLocaleString()]):E('span'),
+                    lines(restore.conflicts)
+                ]),
                 card('广告规则运行与更新',[
-                    kv('补充订阅有效规则',ads.count==null?'未更新':ads.count),kv('最近成功更新',ads.updated?new Date(ads.updated*1000).toLocaleString():'未执行'),
+                    kv('原版广告过滤',(s.native_options||{}).adblock?'启用':'关闭'),kv('原版 Apple 优化',(s.native_options||{}).apple?'启用':'关闭'),kv('补充订阅有效规则',ads.count==null?'未更新':ads.count),kv('最近成功更新',ads.updated?new Date(ads.updated*1000).toLocaleString():'未执行'),
                     ads.last_failure?E('p',{},['上一轮失败原因：'+s.last_failure]):E('span'),
                     s.error?E('p',{'class':'td22-bad'},[ads.error]):E('span'),
                     div('td22-actions',[act('update','立即更新广告规则',function(){ask('native-update','更新广告订阅','使用已保存的订阅配置，校验并备份旧规则；活动状态会短暂重启原版 MosDNS。');},true),act('adback','回退上一份广告规则',function(){ask('native-ads-rollback','回退广告规则','恢复上一份补充广告规则并验证。');},false)])
@@ -126,6 +154,7 @@ return view.extend({
             );
             function disable(id,on){if(buttons[id])buttons[id].disabled=!!on;}
             disable('legacy',busy||!s.old_production_active);buttons.legacy.style.display=s.old_production_active?'':'none';
+            disable('audit',busy||['applying','rolling_back','trial'].indexOf(s.state)>=0);disable('restorecheck',busy||!active||['applying','rolling_back'].indexOf(s.state)>=0);
             disable('diagnose',busy||['applying','rolling_back'].indexOf(s.state)>=0);
             disable('check',busy||active||s.old_production_active);
             disable('apply',busy||!ready);disable('confirm',busy||s.state!=='trial');disable('stop',busy||!active);
@@ -133,11 +162,13 @@ return view.extend({
             disable('scan',busy||active||s.old_production_active);disable('migrate',busy||active||s.old_production_active||!scan.plan_id||(scan.blockers||[]).length||scan.no_changes);
             disable('mback',busy||active||s.old_production_active||m.state!=='committed');
             disable('save',busy||(active&&s.state!=='committed')||s.old_production_active);
-            inputs.group.disabled=active;inputs.cache.disabled=active;inputs.persist.disabled=active;
+            ['group','cache','persist','domestic_dns','foreign_dns','concurrency','ttl_min','ttl_max','prefer_ipv4','log_level'].forEach(function(k){inputs[k].disabled=active;});
         }
         var configuration=card('原生 DNS 联合配置参数',[
             div('td22-grid',[field('国外 DNS 代理组',inputs.group,'只配置 DNS 出口，不修改网站流量代理组。'),field('国内缓存容量',inputs.cache),field('持久缓存',inputs.persist,'使用独立的国内缓存文件，不混用旧 Fake-IP 缓存。')]),
-            E('p',{},['阿里云、腾讯国内 DoH；国外使用 Cloudflare、Google DoH。停止联合配置后方可调整代理组或缓存大小。'])
+            div('td22-grid',[field('国内 / DIRECT DNS',inputs.domestic_dns,'固定地址连接，验证 TLS。'),field('国外 DNS',inputs.foreign_dns,'全部通过所选 Nikki DNS 代理组。'),field('国内上游并发',inputs.concurrency,'单上游模式实际并发为 1。'),field('国内最小 TTL（秒）',inputs.ttl_min,'0 不限制；提高 TTL 可能影响 CDN 更新。'),field('国内最大 TTL（秒）',inputs.ttl_max,'0 不限制；DDNS、国外及内网不改写。'),field('国内优先 IPv4',inputs.prefer_ipv4,'默认关闭。开启可能抑制双栈 AAAA，IPv6 自检结果受影响。'),field('MosDNS 日志级别',inputs.log_level,'信息/调试可能记录域名等信息，非排障不建议开启。')]),
+            E('p',{},['引导 DNS：阿里云固定 IP HTTPS（223.5.5.5 / 223.6.6.6），部署前验证 TLS 和标准 DoH，无明文回退。国内缓存默认 16000；IPv6 默认保留。']),
+            E('p',{'class':'td22-warn'},['原版 MosDNS 仍使用自定义配置模式，原生预设界面会隐藏部分控件。DNS / 高级参数请在安全恢复后修改、保存、重新预检和部署。'])
         ]);
         var rules=card('特殊网站规则',[
             E('p',{},['每行一个域名，支持 domain:example.com 和 full:www.example.com。广告放行与解析方向分开；黑名单优先；国外解析仅对已同步的代理设备生效。原有 MosDNS 黑白灰名单及启用的原生广告规则继续读取。']),

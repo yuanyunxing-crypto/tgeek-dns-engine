@@ -1,8 +1,8 @@
-name: Build and publish TGEEK DNS Engine V2.2 Preview 5
+name: Build and publish TGEEK DNS Engine V2.2 Preview 6
 on:
   workflow_dispatch:
   push:
-    branches: ['release/v2.2.0-preview.5']
+    branches: ['release/v2.2.0-preview.6']
 concurrency:
   group: dns-preview-${{ github.ref }}
   cancel-in-progress: true
@@ -105,29 +105,29 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" dist
       - name: Source and checksums
         run: |
-          git archive --format=tar.gz --prefix=tgeek-dns-engine-2.2.0-r5/ HEAD > dist/TGEEK-DNS-Engine-2.2.0-r5-source.tar.gz
+          git archive --format=tar.gz --prefix=tgeek-dns-engine-2.2.0-r6/ HEAD > dist/TGEEK-DNS-Engine-2.2.0-r6-source.tar.gz
           cd dist
           sha256sum *.apk *.ipk *.tar.gz *.txt > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: tgeek-dns-engine-2.2.0-r5
+          name: tgeek-dns-engine-2.2.0-r6
           path: dist/
           if-no-files-found: error
           retention-days: 30
   publish:
     needs: [runtime-smoke, packages]
-    if: github.ref == 'refs/heads/release/v2.2.0-preview.5'
+    if: github.ref == 'refs/heads/release/v2.2.0-preview.6'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: release/v2.2.0-preview.5
+          ref: release/v2.2.0-preview.6
       - uses: actions/download-artifact@v4
         with:
-          name: tgeek-dns-engine-2.2.0-r5
+          name: tgeek-dns-engine-2.2.0-r6
           path: dist
       - name: Publish verified packages to raw online directory
         env:
@@ -136,11 +136,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "Superseded build; not publishing"; exit 1; }
           (cd dist && sha256sum -c SHA256SUMS)
-          if gh release view v2.2.0-preview.5 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
-          base=release/v2.2.0-preview.5
+          if gh release view v2.2.0-preview.6 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
+          base=release/v2.2.0-preview.6
           mkdir -p "$base"/{apk,ipk}
-          apk=tgeek-dns-engine-2.2.0-r5-unsigned.apk
-          ipk=tgeek-dns-engine_2.2.0-r5_all.ipk
+          apk=tgeek-dns-engine-2.2.0-r6-unsigned.apk
+          ipk=tgeek-dns-engine_2.2.0-r6_all.ipk
           cp "dist/$apk" "$base/apk/"
           cp "dist/$ipk" "$base/ipk/"
           grep -F "  $apk" dist/SHA256SUMS > "$base/apk/SHA256SUMS"
@@ -156,8 +156,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "$base" install-online.sh install-online.sh.sha256
-          git commit -m "Publish verified Preview 5 raw packages [skip ci]"
-          git push origin HEAD:release/v2.2.0-preview.5
+          git commit -m "Publish verified Preview 6 raw packages [skip ci]"
+          git push origin HEAD:release/v2.2.0-preview.6
 
       - name: Publish non-production prerelease
         env:
@@ -166,7 +166,7 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS)
           sha256sum -c install-online.sh.sha256
-          gh release create v2.2.0-preview.5 dist/* install-online.sh install-online.sh.sha256 \
+          gh release create v2.2.0-preview.6 dist/* install-online.sh install-online.sh.sha256 \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "TGEEK DNS Engine V2.2 Preview 5" \
-            --notes '2.2.0-r5: native GeoSite export lifecycle fix for missing geosite_apple.txt on custom-mode restart; retain original enabled Apple and ad rules, merge needed native geosite_tags and restore original type, verify source files before/after native restart, record pre-rollback failures. Strict scoped DNS leak guard. Fail closed for both device classes when the verified classification lease expires; reject external TCP/UDP 53 and 853 plus internal-port bypass; deny local direct connections to configured foreign DoH endpoints. Native MosDNS ad filtering and Nikki ACL remain. Requires dual-stack Nikki and supported MAC ACL. CI tests real packets in isolated namespaces. App DoH/VPN, new interfaces, ACL transition windows, actual WAN egress require separate validation. No automatic activation. Unsigned preview APK and OpenWrt 24 IPK.'
+            --title "TGEEK DNS Engine V2.2 Preview 6" \
+            --notes '2.2.0-r6: r5 native architecture retained; TLS-verified fixed IP DoH bootstrap, domestic/foreign upstream and advanced DNS settings, per-path MosDNS metrics, optional bounded WAN DNS observation and IPv6 probes, non-mutating rollback conflict preview. No independent DNS process, no Nikki device or traffic-rule write. App DoH/VPN and actual two-device egress still require local verification. Preview APK/IPK; restore r5 before upgrading.'

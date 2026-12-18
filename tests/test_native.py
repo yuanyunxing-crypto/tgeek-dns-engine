@@ -131,7 +131,7 @@ class NativeTest(unittest.TestCase):
         tags={p["tag"]:p for p in cfg["plugins"]}
         self.assertEqual(tags["tg22_main_udp"]["args"]["entry"],"tg22_bypass")
         self.assertEqual(tags["tg22_proxy_udp"]["args"]["entry"],"tg22_proxy")
-        self.assertEqual(tags["tg22_direct_v4_tcp"]["args"]["entry"],"tg22_bypass")
+        self.assertEqual(tags["tg22_direct_v4_tcp"]["args"]["entry"],"tg22_direct")
         self.assertEqual(tags["tg22_direct_v4_tcp"]["args"]["listen"],"127.0.0.1:5335")
         self.assertEqual(tags["lazy_cache"]["args"]["size"],16000)
         self.assertNotIn("tg22_foreign_path",str(tags["tg22_bypass"]))

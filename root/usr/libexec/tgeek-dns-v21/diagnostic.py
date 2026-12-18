@@ -3,6 +3,7 @@ import ipaddress
 import re
 import time
 import shutil
+import socket
 
 import engine as e
 import native as n
@@ -167,13 +168,13 @@ def inspect():
         by = {p.get("tag"):p for p in cfg.get("plugins", [])}
         local = by.get("tg22_cn_upstream",{}).get("args",{}).get("upstreams",[])
         foreign = by.get("tg22_nikki_upstream",{}).get("args",{}).get("upstreams",[])
-        row("local_upstream", "国内 / DIRECT 上游", "pass" if local == e.DOMESTIC else "fail",
-            "阿里、腾讯 DoH（固定 dial_addr，验证 TLS）" if local == e.DOMESTIC else "国内上游与预期不一致")
+        row("local_upstream", "国内 / DIRECT 上游", "pass" if local == n.domestic_servers(n.settings()) else "fail",
+            "所选国内 DoH（固定 dial_addr，验证 TLS）" if local == n.domestic_servers(n.settings()) else "国内上游与预期不一致")
         exact = (len(foreign)==1 and foreign[0].get("addr")=="tcp://127.0.0.1:1053"
                  and not any(foreign[0].get(k) for k in ("socks5","bootstrap","dial_addr")))
         try:
             group=n.settings()["group"]
-            expected=n.legacy.foreign_servers(group)
+            expected=n.foreign_servers(n.settings())
             proxy_ok=n.legacy.group_report(runtime,group)["ok"]
         except (OSError, ValueError, KeyError, TypeError, e.Blocked):
             expected=[];proxy_ok=False
@@ -183,6 +184,8 @@ def inspect():
             else "国外转发或代理组配置无法核验")
         direct_ok=(dns.get("direct-nameserver")==["udp://127.0.0.1:5335#DIRECT"]
                    and dns.get("direct-nameserver-follow-policy") is False)
+        encrypted=dns.get("default-nameserver")==n.BOOTSTRAP_DOH and dns.get("proxy-server-nameserver")==n.NODE_DOH
+        row("bootstrap","加密引导 DNS","pass" if encrypted else "fail","固定 IP HTTPS 引导及节点域名解析，无明文回退配置" if encrypted else "引导 DNS 不匹配")
         row("direct_config","Nikki DIRECT 回流配置","pass" if direct_ok else "fail",
             "DIRECT 重解析进入 5335；禁止跟随国外 DNS 策略" if direct_ok else "DIRECT 回流参数不匹配")
     else:
@@ -198,9 +201,9 @@ def inspect():
             row("baseline_direct","当前 Nikki DIRECT 配置","unknown",
                 "当前 DIRECT 指向 5335" if any(e.local_port(v,e.local_addresses())==5335 for v in e.flatten(dns.get("direct-nameserver")))
                 else "当前未配置 5335 回流；保留原版策略")
-    def probe(key,label,port,domain,expect_real,tcp=False,typ="A"):
+    def probe(key,label,port,domain,expect_real,tcp=False,typ="A",host="127.0.0.1"):
         try:
-            q=e.query(port,"127.0.0.1",domain,typ,tcp=tcp)
+            q=e.query(port,host,domain,typ,tcp=tcp)
             ok=q["status"]=="NOERROR" and (real_addresses(q["answers"]) if expect_real else bool(q["answers"]))
             detail=f"{domain} · {port}/{('TCP' if tcp else 'UDP')} · {q['status']} · {len(q['answers'])} 条地址"
             if not expect_real and any(e.fake(x) for x in q["answers"]):detail+="（Fake-IP，仅证明答复）"
@@ -209,7 +212,10 @@ def inspect():
             row(key,label,"fail","DNS 请求超时或无法获取有效答复")
     if shutil.which("dig"):
         probe("main_cn","国内 DNS 53 实测",53,DOMESTIC,True)
+        probe("v6_dns","IPv6 DNS 本机入口",53,DOMESTIC,True,host="::1")
         if configured:
+            probe("v6_proxy","IPv6 代理 DNS 入口",5533,FOREIGN,False,host="::1")
+            probe("v6_direct","IPv6 DIRECT 入口",5335,DOMESTIC,True,True,host="::1")
             probe("proxy_cn","代理设备国内入口 5533 实测",5533,DOMESTIC,True)
             probe("direct","DIRECT 5335 实测",5335,DOMESTIC,True,True)
             probe("foreign","国外转发入口 5533 实测",5533,FOREIGN,False)
@@ -226,6 +232,25 @@ def inspect():
                 row("foreign_txt","国外真实记录探测（非 Fake-IP）","fail","TXT 查询失败或超时")
     else:
         row("probe_tool","DNS 实测","unknown","dig 不可用；未执行解析测试")
+    try:
+        import audit
+        routes=audit.interfaces()
+        v6=[dev for dev,families in routes.items() if 6 in families]
+        row("v6_route","IPv6 默认出口","pass" if v6 else "unknown"," / ".join(v6) or "无主路由表 IPv6 默认路由")
+        # Actual TCP handshake from the router to a real domestic AAAA answer.
+        if v6 and shutil.which("dig"):
+            q=e.query(53,"::1",DOMESTIC,"AAAA")
+            ips=[x for x in q["answers"] if ":" in x and real_addresses([x])]
+            if not ips:row("v6_tcp","路由器 IPv6 连通性","unknown","未获得有效国内 AAAA；不代表客户端泄露")
+            else:
+                try:
+                    with socket.socket(socket.AF_INET6,socket.SOCK_STREAM) as sock:
+                        sock.settimeout(4);sock.connect((ips[0],443,0,0))
+                    row("v6_tcp","路由器 IPv6 连通性","pass","国内真实 AAAA 的 TCP 443 握手成功；不代表终端代理出口")
+                except OSError:row("v6_tcp","路由器 IPv6 连通性","unknown","国内 AAAA TCP 握手失败；需实测终端")
+        else:row("v6_tcp","路由器 IPv6 连通性","unknown","没有可验证的 IPv6 默认路由或 dig")
+    except (OSError,ValueError,KeyError,TypeError,e.Blocked):
+        row("v6_tcp","路由器 IPv6 连通性","unknown","IPv6 探测失败")
     if before!={str(p):e.sha(p) for p in observed}:
         row("changed","检测期间配置稳定性","fail","检测时配置发生变化，结果不可作为验收，请重测")
     row("direct_live","真实 DIRECT 连接回流","unknown","入口探测不能证明真实网站规则命中；在代理终端发起已知 DIRECT 网站连接后核验")

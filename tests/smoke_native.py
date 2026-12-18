@@ -3,6 +3,7 @@ import pathlib
 import sys
 import tempfile
 import socketserver
+import urllib.request
 from smoke_mosdns import e, dns_server, UDP, TCP, mosdns
 import native as n
 
@@ -22,7 +23,7 @@ def main():
             path=volatile/name;path.write_text(files[tag]);geo_sources[tag]=path
         orig={"log":{"level":"warn"},"plugins":[e.plugin(k,"adblock_set" if patched and k in ("blocklist","adlist") else "domain_set",{"files":[str(geo_sources.get(k,stage/(k+".txt")))]}) for k in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist")]}
         if patched:orig["plugins"].insert(0,e.plugin("stats_collector","stats_api",{"capacity":2000}))
-        cfg=n.build_config(orig,n.settings({}),stage,main=15530,proxy=15533,direct=15535,local=15534,api=e.API,apple=True,trusted_roots=(str(stage)+"/",))
+        cfg=n.build_config(orig,n.settings({"ttl_min":30,"ttl_max":600}),stage,main=15530,proxy=15533,direct=15535,local=15534,api=e.API,apple=True,trusted_roots=(str(stage)+"/",))
         imports=n.native_rule_files(cfg,roots=(str(stage)+"/",))
         needed=n.geo_export_tags(imports,volatile=str(volatile)+"/")
         assert needed==["apple","category-ads-all"],needed
@@ -70,6 +71,9 @@ def main():
             for port in (15530,15533,15535):
                 assert q(port,"nas.lan")["answers"]==["192.0.2.20"]
                 assert q(port,"www.baidu.com",host="::1",tcp=True)["answers"]==["192.0.2.10"]
+            with urllib.request.urlopen("http://127.0.0.1:%d/metrics"%e.API,timeout=3) as r:
+                metrics=n.path_metrics(r.read().decode())
+            assert all(metrics[k] is not None and metrics[k]>0 for k in ("domestic_queries","foreign_queries","direct_queries")),metrics
         print("PASS: GeoSite custom-mode deletion/regeneration fixture, native config, shared domestic cache, independent fake IP, three-entry ads, DNS exceptions, IPv6 TCP and private zone")
 
 if __name__=="__main__":main()
