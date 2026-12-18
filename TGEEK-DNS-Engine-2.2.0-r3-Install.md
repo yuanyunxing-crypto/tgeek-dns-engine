@@ -1,0 +1,35 @@
+# V2.2 Preview 3 · 2.2.0-r3 在线安装
+
+从 GitHub raw 下载 CI 构建的同一批 APK/IPK，校验摘要。仅预览 APK 此次安装允许未签名；不改变信任策略。**旧版 V2.1 已回退且原版 MosDNS 运行，才可以升级。** V2.2 活动事务也须先恢复。请在现场 LAN 登录 root。
+
+```sh
+(
+set -eu
+URL="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.3"
+cd "$(mktemp -d /tmp/tgeek-dns-v22-r3.XXXXXX)"
+fetch() {
+ if command -v curl >/dev/null 2>&1; then
+  curl -fLsS --connect-timeout 15 --max-time 180 --retry 2 -o "$1" "$URL/$1"
+ else
+  wget -T 180 -O "$1" "$URL/$1"
+ fi
+}
+fetch install-online.sh
+fetch install-online.sh.sha256
+sha256sum -c install-online.sh.sha256
+sh install-online.sh
+)
+```
+
+安装不自动应用联合配置，也不自动修改 Nikki/DHCP/MosDNS 或重启 DNS 服务。
+
+1. 已卸载 r2 且旧事务为 `rolled_back`，并已清理四个防火墙残留对象，可以安装 r3；无需删除备份、事务日志。活动或未完成的事务会阻断安装。
+2. OpenWrt 25 若卸载时移除了 dig/Python 等依赖，安装器仅在缺失时通过已配置信任的软件源补齐；未签名的本地 APK 仅在摘要校验后单次允许安装。软件源访问失败则停止。
+3. LuCI 服务 → TGEEK DNS Engine → **DNS 路径自检**，先运行 `tgeek-dns integration-diagnose`。不启用联合配置也可检查原版 DNS 和残留。
+4. 如需应用，再执行 `tgeek-dns integration-check`，预检必须通过。不要强行关闭 Nikki 原有 DNS 劫持；当前预览有严格兼容限制。
+5. 实际 DIRECT 回流、真实 WAN 出口和两类终端 DNS 泄露需现场核验。分类同步过期回落国内 DNS 的风险仍存在。不要把本机 Fake-IP 答复当成出口证明。正式试运行前务必确认有现场或备用管理入口。
+6. 卸载或升级之前先安全恢复，确认 `integration-status` 已恢复、`integration-diagnose` 无防火墙残留；当前不保证直接强制卸载可以自动恢复。
+
+- [APK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/tree/release/v2.2.0-preview.3/release/v2.2.0-preview.3/apk)
+- [IPK](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/tree/release/v2.2.0-preview.3/release/v2.2.0-preview.3/ipk)
+- [README](README.md)
