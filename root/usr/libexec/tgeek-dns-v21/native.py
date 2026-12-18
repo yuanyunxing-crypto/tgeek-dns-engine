@@ -170,7 +170,8 @@ def write_rules(opts):
 def native_tags(cfg,tag,typ):
     found=[p for p in cfg.get("plugins",[]) if p.get("tag")==tag]
     if not found:return None
-    if len(found)!=1 or found[0].get("type")!=typ:raise e.Blocked("原版插件结构不支持："+tag)
+    allowed=(typ,) if isinstance(typ,str) else typ
+    if len(found)!=1 or found[0].get("type") not in allowed:raise e.Blocked("原版插件结构不支持："+tag)
     return copy.deepcopy(found[0])
 
 def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local=LOCAL,api=API,bind="[::]",keep_stats=True,persistent_path=None,apple=False,adblock=True,trusted_roots=("/etc/mosdns/","/var/mosdns/")):
@@ -181,7 +182,7 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
     plugins=[]
     for tag in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist"):
         if tag=="adlist" and not adblock:continue
-        item=native_tags(original,tag,"domain_set")
+        item=native_tags(original,tag,("domain_set","adblock_set") if tag in ("blocklist","adlist") else "domain_set")
         if item:
             files=item.get("args",{}).get("files")
             if not isinstance(files,list) or not files or not all(isinstance(x,str) and x.startswith(trusted_roots) for x in files):
@@ -193,7 +194,7 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
         item=native_tags(original,tag,tag)
         if item:plugins.append(item)
     if keep_stats:
-        item=native_tags(original,"stats_collector","stats_collector")
+        item=native_tags(original,"stats_collector",("stats_api","stats_collector"))
         if item:plugins.append(item)
     for k in (*RULES,"ads","presets","private"):plugins.append(ds("tg22_"+k,rules/(k+".txt")))
     cache={"size":opts["cache_size"],"lazy_cache_ttl":0}
@@ -292,9 +293,48 @@ def live_chain_macs(text,mode):
     if not fallback or not seen:raise e.Blocked("Nikki 生效 ACL 缺少默认绕过或白名单")
     return seen
 
+def tun_override_supported(path=Path("/etc/init.d/nikki")):
+    """Recognize Nikki's native UCI overwrite switch, not a patch to its source."""
+    try:txt=path.read_text()
+    except (OSError,UnicodeError):return False
+    return bool(re.search(r'config_get_bool\s+overwrite_tun_dns_hijack\s+["\']?mixin["\']?\s+["\']?tun_dns_hijack["\']?\s+0\b',txt) and
+                re.search(r'if\s+\[\s*"\$overwrite_tun_dns_hijack"\s*=\s*1\s*\];\s*then\s+yq\s+-M\s+-i\s+\'del\(\.tun\.dns-hijack\)\'\s+"\$RUN_PROFILE_PATH"',txt))
+
+def tun_dns_plan(runtime,*,allow_inherited):
+    """Only the native top-level TUN with manual routing is supported.
+    A nonempty DNS hijack is never accepted after apply. Preflight may plan
+    a reversible native overwrite of ordinary inherited port-53 entries.
+    """
+    tun=runtime.get("tun") or {}
+    if not isinstance(tun,dict):raise e.Blocked("Nikki TUN 配置格式异常")
+    listeners=runtime.get("listeners") or []
+    if not isinstance(listeners,list) or any(not isinstance(x,dict) or x.get("type")=="tun" for x in listeners):
+        raise e.Blocked("存在自定义 TUN listener，暂不自动协调")
+    if tun.get("dns-mode") not in (None,"","disabled"):
+        raise e.Blocked("Nikki TUN 系统 DNS 模式冲突")
+    if tun.get("enable") is True and (tun.get("auto-route") is not False or tun.get("auto-redirect") is not False):
+        raise e.Blocked("Nikki TUN 自动路由/重定向冲突")
+    hijack=tun.get("dns-hijack")
+    if hijack not in (None,[]):
+        ordinary={"any:53","udp://any:53","tcp://any:53"}
+        if not allow_inherited or not isinstance(hijack,list) or not all(isinstance(x,str) and x in ordinary for x in hijack):
+            raise e.Blocked("Nikki TUN DNS 劫持冲突（非标准或应用后仍存在）")
+        # UCI 0 means keep the subscription, not disable actual TUN DNS hijack.
+        if legacy.get("nikki.mixin.tun_dns_hijack")!="0":raise e.Blocked("Nikki 已有自定义 TUN DNS 劫持覆盖，请现场核对")
+    if allow_inherited and (tun.get("enable") is True or hijack):
+        if not tun_override_supported():raise e.Blocked("无法核验 Nikki 原生 TUN DNS 覆盖机制")
+        return {"overwrite":True,"inherited":bool(hijack),"message":"应用时通过 Nikki 原生覆盖清空 TUN DNS 劫持；不关闭 TUN；回退恢复原值"}
+    return {"overwrite":False,"inherited":False,"message":"没有待处理的 TUN DNS 劫持"}
+
+def tun_routing_hash(runtime):
+    tun=copy.deepcopy(runtime.get("tun") or {})
+    tun.pop("dns-hijack",None)
+    return m.canonical({"tun":tun,"listeners":runtime.get("listeners")})
+
 def classify():
     if legacy.get("nikki.proxy.lan_proxy")!="1" or any(legacy.get(k)=="1" for k in (
-        "nikki.proxy.ipv4_dns_hijack","nikki.proxy.ipv6_dns_hijack","nikki.mixin.tun_dns_hijack")):
+        "nikki.proxy.ipv4_dns_hijack","nikki.proxy.ipv6_dns_hijack")) or (
+        legacy.get("nikki.mixin.tun_dns_hijack")=="1" and read_key("nikki.mixin.tun_dns_hijacks") is not None):
         raise e.Blocked("Nikki LAN 代理未启用或已有 DNS 劫持")
     macs=mac_acl()
     interfaces=set_values(nft_text("set","lan_inbound_device"),"lan_inbound_device")
@@ -381,8 +421,7 @@ def preflight():
             b.append("仅支持已启用的 Nikki Fake-IP blacklist 模式")
         if dns.get("listen","").rsplit(":",1)[-1]!="1053" or dns.get("proxy-server-nameserver-policy"):
             b.append("Nikki 1053 或节点解析策略不兼容")
-        # Reject custom TUN DNS interception paths.
-        if (runtime.get("tun") or {}).get("dns-hijack"):b.append("生效 TUN DNS 劫持非空")
+        result["tun_dns_plan"]=tun_dns_plan(runtime,allow_inherited=True)
         acl=classify();result["acl"]={"mac_count":len(acl["macs"]),"interfaces":len(acl["interfaces"]),"families":acl["families"]}
         original=e.load(e.NATIVE)
         if str((original.get("api") or {}).get("http","")).rsplit(":",1)[-1]!="9091":b.append("本预览要求原生统计 API 9091")
@@ -390,6 +429,7 @@ def preflight():
         result["hashes"]=m.file_state(("/etc/config/dhcp","/etc/config/nikki","/etc/config/mosdns","/etc/config/firewall","/etc/config/network",str(CUSTOM),str(INCLUDE),str(e.NATIVE)))
         result["settings_hash"]=m.canonical(opts)
         result["routing_hash"]=legacy.runtime_fingerprint(runtime)
+        result["tun_routing_hash"]=tun_routing_hash(runtime)
     except (OSError,ValueError,TypeError,KeyError,e.Blocked) as ex:
         b.append(str(ex) if isinstance(ex,e.Blocked) else "环境检查异常，未修改任何原生配置")
     result["warnings"]=["只同步已核验 MAC/DNS 路径，不修改代理规则；其他 ACL 结构暂不支持。",
@@ -429,6 +469,11 @@ def prepare_uci(runtime,opts):
     for k,v in DH_FIELDS.items():updates["dhcp.@dnsmasq[0]."+k]=([v],False)
     for k,v in MOS_FIELDS.items():updates["mosdns.config."+k]=([v],False)
     for k,v in NIK_FIELDS.items():updates["nikki.mixin."+k]=([v],False)
+    if tun_dns_plan(runtime,allow_inherited=True)["overwrite"]:
+        # Nikki init deletes the inherited key before applying the empty list.
+        # None is a deleted UCI option; journal preserves the original list.
+        updates["nikki.mixin.tun_dns_hijack"] = (["1"],False)
+        updates["nikki.mixin.tun_dns_hijacks"] = (None,True)
     filters=runtime["dns"].get("fake-ip-filter") or []
     if not isinstance(filters,list) or not all(isinstance(x,str) for x in filters):raise e.Blocked("原 Fake-IP 过滤格式无效")
     suffixes=legacy.local_suffixes()
@@ -468,7 +513,7 @@ def verify_dns(runtime,opts,suffixes):
         raise e.Blocked("Nikki 生效 DNS 配置不匹配")
     if dns.get("direct-nameserver-follow-policy") is not False or dns.get("respect-rules") is not True or dns.get("enhanced-mode")!="fake-ip":
         raise e.Blocked("Nikki DIRECT / Fake-IP 设置不匹配")
-    if (runtime.get("tun") or {}).get("dns-hijack"):raise e.Blocked("Nikki TUN DNS 劫持冲突")
+    tun_dns_plan(runtime,allow_inherited=False)
     if dns.get("listen","").rsplit(":",1)[-1]!="1053":raise e.Blocked("Nikki 监听端口变化")
     if "geosite:cn" not in (dns.get("fake-ip-filter") or []):raise e.Blocked("Nikki Fake-IP 过滤不匹配")
 
@@ -591,15 +636,18 @@ def apply():
         # Native MosDNS init/procd is retained. No independent core is spawned.
         legacy.svc("mosdns","restart")
         legacy.svc("nikki","restart")
+        last_error="Nikki 生效 DNS 或 ACL 未通过核验"
         for _ in range(15):
             try:
                 r=legacy.rt();verify_dns(r,opts,j["suffixes"])
-                if legacy.runtime_fingerprint(r)!=fresh["routing_hash"]:raise e.Blocked("Nikki 流量规则改变")
+                if legacy.runtime_fingerprint(r)!=fresh["routing_hash"] or tun_routing_hash(r)!=fresh["tun_routing_hash"]:raise e.Blocked("Nikki 流量规则或 TUN 非 DNS 参数改变")
                 acl=classify()
                 if not legacy.group_ok(r,opts["group"]):raise e.Blocked("国外代理组出口未核验")
                 break
-            except (e.Blocked,OSError,ValueError):time.sleep(2)
-        else:raise e.Blocked("Nikki 生效 DNS 或 ACL 未通过核验")
+            except (e.Blocked,OSError,ValueError) as ex:
+                last_error=str(ex) if isinstance(ex,e.Blocked) else "Nikki 生效配置读取失败"
+                time.sleep(2)
+        else:raise e.Blocked("Nikki 生效配置未通过："+last_error)
         health()
         j["files_after"]={str(p):e.sha(p) for p in OWNED_PATHS}
         j["new_after"]=section_values(new)
@@ -609,7 +657,7 @@ def apply():
         j["error"]=str(ex) if isinstance(ex,e.Blocked) else type(ex).__name__;journal(j)
         # Exception before full post-state can only restore our original managed fields.
         restore(j,partial=True)
-        raise e.Blocked("联合配置未通过，已恢复原版服务")
+        raise e.Blocked("联合配置未通过，已恢复原版服务："+(str(ex) if isinstance(ex,e.Blocked) else type(ex).__name__))
 
 def verify_active(j,opts):
     if j.get("state") not in ("trial","committed"):raise e.Blocked("未启用联合配置")
@@ -748,7 +796,8 @@ def status():
             "trial_until":j.get("deadline") if state=="trial" else None,"sync":sync,"ad_update":read(UPDATE,{}),
             "native_mosdns":e.run(["/etc/init.d/mosdns","status"],required=False)}
     # Avoid stale success after a monitor failure/window.
-    if time.time()-sync.get("at",0)>15:result["sync"]={"ok":False,"reason":"分类未同步或超时"}
+    if not result["active"]:result["sync"]={"ok":False,"reason":"联合配置尚未启用"}
+    elif time.time()-sync.get("at",0)>15:result["sync"]={"ok":False,"reason":"分类未同步或超时"}
     if result["active"]:result["metrics"]=metrics()
     return result
 

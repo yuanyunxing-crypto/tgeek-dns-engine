@@ -15,6 +15,66 @@ class NativeTest(unittest.TestCase):
     def sample(self):
         return {"plugins":[e.plugin(t,"domain_set",{"files":["/etc/mosdns/rule/"+t+".txt"]})
                 for t in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist")]}
+    def test_r15_native_plugins_preserved(self):
+        sample=self.sample()
+        for row in sample["plugins"]:
+            if row["tag"] in ("blocklist","adlist"):row["type"]="adblock_set"
+        sample["plugins"].insert(0,e.plugin("stats_collector","stats_api",{"capacity":2000,"dump_file":"/etc/mosdns/stats.dump","dump_interval":600}))
+        cfg=n.build_config(sample,n.settings({}),"/etc/tgeek-dns-engine/v22/rules")
+        tags={p["tag"]:p for p in cfg["plugins"]}
+        for tag in ("blocklist","adlist","stats_collector"):
+            self.assertEqual(tags[tag],next(p for p in sample["plugins"] if p["tag"]==tag))
+        for seq in ("tg22_bypass","tg22_proxy"):
+            self.assertEqual(tags[seq]["args"][0]["exec"],"$stats_collector")
+        cfg_off=n.build_config(sample,n.settings({}),"/etc/tgeek-dns-engine/v22/rules",adblock=False)
+        self.assertIn("blocklist",{p["tag"] for p in cfg_off["plugins"]})
+        self.assertNotIn("adlist",{p["tag"] for p in cfg_off["plugins"]})
+        sample["plugins"].append(copy.deepcopy(sample["plugins"][0]))
+        with self.assertRaises(e.Blocked):n.build_config(sample,n.settings({}),"/etc/tgeek-dns-engine/v22/rules")
+    def company_tun(self):
+        return {"tun":{"enable":True,"stack":"mixed","dns-hijack":["any:53","tcp://any:53"],"auto-route":False,"auto-redirect":False,"auto-detect-interface":False,"device":"nikki","disable-icmp-forwarding":True},"dns":{"fake-ip-filter":[]}}
+    def test_nikki_native_override_source_guard(self):
+        txt="""config_get_bool overwrite_tun_dns_hijack "mixin" "tun_dns_hijack" 0
+        if [ "$overwrite_tun_dns_hijack" = 1 ]; then
+            yq -M -i 'del(.tun.dns-hijack)' "$RUN_PROFILE_PATH"
+        fi
+        """
+        with tempfile.TemporaryDirectory() as td:
+            f=pathlib.Path(td)/"nikki";f.write_text(txt)
+            self.assertTrue(n.tun_override_supported(f))
+            f.write_text(txt.replace("del(.tun.dns-hijack)","del(.tun)"))
+            self.assertFalse(n.tun_override_supported(f))
+    def test_company_tun_native_overwrite_and_validation(self):
+        runtime=self.company_tun()
+        with patch.object(n.legacy,"get",return_value="0"),patch.object(n,"tun_override_supported",return_value=True),patch.object(n.legacy,"section_names",return_value=[]),patch.object(n.legacy,"local_suffixes",return_value=["lan"]):
+            plan=n.tun_dns_plan(runtime,allow_inherited=True)
+            self.assertTrue(plan["overwrite"] and plan["inherited"])
+            keys,_=n.prepare_uci(runtime,n.settings({}))
+            self.assertEqual(keys["nikki.mixin.tun_dns_hijack"],(["1"],False))
+            self.assertEqual(keys["nikki.mixin.tun_dns_hijacks"],(None,True))
+            self.assertFalse(any(k=="nikki.mixin.tun_enabled" or ".proxy." in k or "access_control" in k for k in keys))
+            with self.assertRaises(e.Blocked):n.tun_dns_plan(runtime,allow_inherited=False)
+            clean=copy.deepcopy(runtime);del clean["tun"]["dns-hijack"]
+            n.tun_dns_plan(clean,allow_inherited=False)
+            self.assertEqual(n.tun_routing_hash(runtime),n.tun_routing_hash(clean))
+            clean["tun"]["stack"]="system"
+            self.assertNotEqual(n.tun_routing_hash(runtime),n.tun_routing_hash(clean))
+    def test_tun_unrecognized_hijack_or_auto_route_blocked(self):
+        with patch.object(n.legacy,"get",return_value="0"),patch.object(n,"tun_override_supported",return_value=True):
+            for key,value in (("auto-route",True),("auto-redirect",True),("dns-mode","native"),("dns-hijack",["any:853"]),("dns-hijack","any:53")):
+                runtime=self.company_tun();runtime["tun"][key]=value
+                with self.assertRaises(e.Blocked):n.tun_dns_plan(runtime,allow_inherited=True)
+            runtime=self.company_tun();runtime["listeners"]=[{"type":"tun","name":"custom"}]
+            with self.assertRaises(e.Blocked):n.tun_dns_plan(runtime,allow_inherited=True)
+        with patch.object(n.legacy,"get",return_value="0"),patch.object(n,"tun_override_supported",return_value=False):
+            with self.assertRaises(e.Blocked):n.tun_dns_plan(self.company_tun(),allow_inherited=True)
+    def test_tun_delete_list_and_restore(self):
+        with patch.object(n.legacy,"uci_del") as delete,patch.object(n.legacy,"uci_add") as add:
+            key="nikki.mixin.tun_dns_hijacks"
+            n.set_value(key,None,True)
+            delete.assert_called_once_with(key);add.assert_not_called()
+            n.set_value(key,["tcp://any:53","udp://any:53"],True)
+            self.assertEqual([c.args for c in add.call_args_list],[(key,"tcp://any:53"),(key,"udp://any:53")])
     def test_native_one_config_three_ports(self):
         cfg=n.build_config(self.sample(),n.settings({}),"/etc/tgeek-dns-engine/v22/rules")
         tags={p["tag"]:p for p in cfg["plugins"]}

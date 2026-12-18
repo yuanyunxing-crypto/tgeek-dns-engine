@@ -2,7 +2,7 @@ name: Build TGEEK DNS Engine V2.2 Native Preview
 on:
   workflow_dispatch:
   push:
-    branches: ['release/v2.2.0-preview.1']
+    branches: ['release/v2.2.0-preview.2']
 permissions:
   contents: read
 jobs:
@@ -34,6 +34,21 @@ jobs:
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 tests/smoke_mosdns.py "$RUNNER_TEMP/mosdns"
           PYTHONDONTWRITEBYTECODE=1 python3 tests/smoke_native.py "$RUNNER_TEMP/mosdns"
+      - uses: actions/checkout@v4
+        with:
+          repository: sbwml/luci-app-mosdns
+          ref: a8a6caffe04167dbb17407a63463eb4ce7243873
+          path: openwrt-mosdns-patches
+          persist-credentials: false
+      - name: Compile MosDNS v5.3.4 with pinned r15 OpenWrt patches
+        working-directory: upstream-mosdns
+        run: |
+          set -euo pipefail
+          grep -Fx 'PKG_RELEASE:=15' ../openwrt-mosdns-patches/mosdns/Makefile
+          for p in ../openwrt-mosdns-patches/mosdns/patches/*.patch; do patch --batch --forward -p1 < "$p"; done
+          go build -o "$RUNNER_TEMP/mosdns-r15" .
+      - name: Native r15 adblock_set and stats_api runtime smoke
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/smoke_native.py "$RUNNER_TEMP/mosdns-r15" --patched
       - name: Isolated nftables syntax and timeout smoke
         run: |
           PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=root/usr/libexec/tgeek-dns-v21 python3 -c 'import native; print("table inet fw4 {\n"+native.FW_TEXT+"}")' > "$RUNNER_TEMP/tdge22.nft"
@@ -75,29 +90,29 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" dist
       - name: Source and checksums
         run: |
-          git archive --format=tar.gz --prefix=tgeek-dns-engine-2.2.0-r1/ HEAD > dist/TGEEK-DNS-Engine-2.2.0-r1-source.tar.gz
+          git archive --format=tar.gz --prefix=tgeek-dns-engine-2.2.0-r2/ HEAD > dist/TGEEK-DNS-Engine-2.2.0-r2-source.tar.gz
           cd dist
           sha256sum *.apk *.ipk *.tar.gz *.txt > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: tgeek-dns-engine-2.2.0-r1
+          name: tgeek-dns-engine-2.2.0-r2
           path: dist/
           if-no-files-found: error
           retention-days: 30
   publish:
     needs: [runtime-smoke, packages]
-    if: github.ref == 'refs/heads/release/v2.2.0-preview.1'
+    if: github.ref == 'refs/heads/release/v2.2.0-preview.2'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: release/v2.2.0-preview.1
+          ref: release/v2.2.0-preview.2
       - uses: actions/download-artifact@v4
         with:
-          name: tgeek-dns-engine-2.2.0-r1
+          name: tgeek-dns-engine-2.2.0-r2
           path: dist
       - name: Publish non-production prerelease
         env:
@@ -105,22 +120,22 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS)
-          if gh release view v2.2.0-preview.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view v2.2.0-preview.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; do not overwrite an existing published build."
             exit 1
           fi
-          gh release create v2.2.0-preview.1 dist/* \
+          gh release create v2.2.0-preview.2 dist/* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "TGEEK DNS Engine V2.2 Preview 1" \
-            --notes 'Native MosDNS/Nikki DNS configuration coordinator. One original MosDNS service, three DNS entries; only DNS-specific UCI keys and expiring MAC classification synced from live Nikki. Managed domain exceptions, native ads and optional subscriptions. No changes to device proxy lists or traffic rules. Limited MAC whitelist preview; explicit preflight and five-minute trial required. CI verifies local fixtures; live OpenWrt/Nikki cutover still needs onsite validation. OpenWrt 25 APK and 24 IPK; unsigned APK requires per-install trust override.'
+            --title "TGEEK DNS Engine V2.2 Preview 2" \
+            --notes 'Preview 2 fixes r15 adblock_set and stats_api compatibility, plus reversible native TUN DNS overwrite of standard inherited port-53 entries. Native MosDNS/Nikki DNS configuration coordinator. One original MosDNS service, three DNS entries; only DNS-specific UCI keys and expiring MAC classification synced from live Nikki. Managed domain exceptions, native ads and optional subscriptions. No changes to device proxy lists or traffic rules. Limited MAC whitelist preview; explicit preflight and five-minute trial required. CI verifies local fixtures; live OpenWrt/Nikki cutover still needs onsite validation. OpenWrt 25 APK and 24 IPK; unsigned APK requires per-install trust override.'
 
       - name: Publish the exact release packages to raw online directory
         run: |
           set -euo pipefail
-          base=release/v2.2.0-preview.1
+          base=release/v2.2.0-preview.2
           mkdir -p "$base"/{apk,ipk}
-          apk=tgeek-dns-engine-2.2.0-r1-unsigned.apk
-          ipk=tgeek-dns-engine_2.2.0-r1_all.ipk
+          apk=tgeek-dns-engine-2.2.0-r2-unsigned.apk
+          ipk=tgeek-dns-engine_2.2.0-r2_all.ipk
           cp "dist/$apk" "$base/apk/"
           cp "dist/$ipk" "$base/ipk/"
           grep -F "  $apk" dist/SHA256SUMS > "$base/apk/SHA256SUMS"
@@ -136,5 +151,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "$base" install-online.sh install-online.sh.sha256
-          git commit -m "Publish verified Preview 1 raw packages [skip ci]"
-          git push origin HEAD:release/v2.2.0-preview.1
+          git commit -m "Publish verified Preview 2 raw packages [skip ci]"
+          git push origin HEAD:release/v2.2.0-preview.2
