@@ -69,7 +69,8 @@ return view.extend({
             // Status polls do not recreate editable controls or lose pending form changes.
             groupOptions(p.groups,inputs.group.value||(s.settings||{}).group||'🚀 默认代理');
             jobbar.replaceChildren(E('p',{},['后台任务：'+statusName(j.state)+' · '+(j.message||'就绪')]));
-            var report=data.integration_result||{};
+            var report=data.integration_result||{}, diag=data.diagnostic||{};
+            if(diag.version!==data.version)diag={};
             if(report.ok===false)jobbar.appendChild(E('p',{'class':'td22-bad'},[report.message||'操作未通过']));
             dynamic.replaceChildren(
                 card('联合运行状态',[
@@ -77,6 +78,7 @@ return view.extend({
                     E('p',{'class':sync.ok?'td22-good':'td22-warn'},[sync.ok?'Nikki MAC 分类已核验，共 '+sync.mac_count+' 个设备；'+(sync.families||[]).join(' / '):(sync.reason||'分类未启用')]),
                     s.backup?E('p',{},['备份：'+s.backup]):E('span'),
                     s.trial_until?E('p',{'class':'td22-warn'},['确认截止：'+new Date(s.trial_until*1000).toLocaleString()]):E('span'),
+                    s.last_failure?E('p',{},['上一轮失败原因：'+s.last_failure]):E('span'),
                     s.error?E('p',{'class':'td22-bad'},[s.error]):E('span'),lines(s.rollback_errors),
                     act('legacy','恢复 V2.1 旧接管',function(){ask('legacy-stop','恢复旧版','仅用于旧版未回退事务，正常升级无需执行。');},false)
                 ]),
@@ -93,9 +95,20 @@ return view.extend({
                     p.tun_dns_plan?E('p',{},[p.tun_dns_plan.message]):E('span'),
                     lines(p.blockers),lines(p.warnings)
                 ]),
+                card('DNS 路径自检',[
+                    E('p',{},['独立于接管操作；只读取配置并发送标准 DNS 测试请求，不重启服务、不修改设备名单。']),
+                    div('td22-actions',[act('diagnose','开始 DNS 路径检测',function(){launch('native-diagnose',false);},true)]),
+                    diag.timestamp?kv('最近检测',new Date(diag.timestamp*1000).toLocaleString()):E('span'),
+                    (diag.checks||[]).length?div('td22-grid',diag.checks.map(function(r){
+                        var label={pass:'通过',fail:'异常',unknown:'待验证'}[r.state]||'待验证';
+                        return div('td22-field',[kv(r.label,label),E('p',{'class':r.state==='pass'?'td22-good':r.state==='fail'?'td22-bad':'td22-warn'},[r.detail])]);
+                    })):E('p',{},['尚未执行检测']),
+                    E('p',{'class':'td22-warn'},['Fake-IP、端口答复和配置正确均不能证明零泄露。真实终端与 WAN 出口待单独核验。'])
+                ]),
                 card('广告规则运行与更新',[
                     kv('补充订阅有效规则',ads.count==null?'未更新':ads.count),kv('最近成功更新',ads.updated?new Date(ads.updated*1000).toLocaleString():'未执行'),
-                    ads.error?E('p',{'class':'td22-bad'},[ads.error]):E('span'),
+                    ads.last_failure?E('p',{},['上一轮失败原因：'+s.last_failure]):E('span'),
+                    s.error?E('p',{'class':'td22-bad'},[ads.error]):E('span'),
                     div('td22-actions',[act('update','立即更新广告规则',function(){ask('native-update','更新广告订阅','使用已保存的订阅配置，校验并备份旧规则；活动状态会短暂重启原版 MosDNS。');},true),act('adback','回退上一份广告规则',function(){ask('native-ads-rollback','回退广告规则','恢复上一份补充广告规则并验证。');},false)])
                 ]),
                 card('旧补丁迁移',[
@@ -105,6 +118,7 @@ return view.extend({
             );
             function disable(id,on){if(buttons[id])buttons[id].disabled=!!on;}
             disable('legacy',busy||!s.old_production_active);buttons.legacy.style.display=s.old_production_active?'':'none';
+            disable('diagnose',busy||['applying','rolling_back'].indexOf(s.state)>=0);
             disable('check',busy||active||s.old_production_active);
             disable('apply',busy||!ready);disable('confirm',busy||s.state!=='trial');disable('stop',busy||!active);
             disable('update',busy||(active&&s.state!=='committed'));disable('adback',busy||(active&&s.state!=='committed'));
