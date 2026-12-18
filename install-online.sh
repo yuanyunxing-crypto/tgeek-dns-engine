@@ -1,5 +1,5 @@
 #!/bin/sh
-# TGEEK DNS Engine Preview 4 / r4 - raw distribution, same verified Release bytes.
+# TGEEK DNS Engine Preview 5 / r5 - raw distribution, same verified Release bytes.
 (
 set -eu
 umask 077
@@ -9,12 +9,12 @@ umask 077
 case "$DISTRIB_RELEASE" in
  24.10.*)
   PM=opkg; FORMAT=ipk
-  PKG=tgeek-dns-engine_2.2.0-r4_all.ipk
-  EXPECTED=fbb62d7d2fd92ffc3fde2b0689e50ba6728945b999ae5e5fc2048079ad35e897;;
+  PKG=tgeek-dns-engine_2.2.0-r5_all.ipk
+  EXPECTED=d7e1f9add4f121d7b32b9c41d7c20a7d28ab2804298f1a992b7aa429bbeed8dd;;
  25.12.*)
   PM=apk; FORMAT=apk
-  PKG=tgeek-dns-engine-2.2.0-r4-unsigned.apk
-  EXPECTED=7d38057e806cf0e9dbf8929fb104ad245d22291a91eb989626878f5b3df554dc;;
+  PKG=tgeek-dns-engine-2.2.0-r5-unsigned.apk
+  EXPECTED=1fb54e0931df68a0a68193c5eeb44e571c82452e1feb6d41d560fe403834eb90;;
  *) echo "不支持的系统版本：$DISTRIB_RELEASE"; exit 1;;
 esac
 command -v "$PM" >/dev/null
@@ -65,8 +65,8 @@ if [ -e "$J" ] || [ -e /root/tgeek-dns-production/latest.json ]; then
  [ "$(/etc/init.d/mosdns status)" = running ] ||
  { echo "历史事务存在，但原版 MosDNS 53 布局未确认恢复"; exit 1; }
 fi
-BASE="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.4/release/v2.2.0-preview.4/$FORMAT"
-WORK="$(mktemp -d /tmp/tgeek-dns-v22-r4.XXXXXX)"
+BASE="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.2.0-preview.5/release/v2.2.0-preview.5/$FORMAT"
+WORK="$(mktemp -d /tmp/tgeek-dns-v22-r5.XXXXXX)"
 cd "$WORK"
 fetch() {
  if command -v curl >/dev/null 2>&1; then
@@ -83,7 +83,7 @@ printf '%s  %s\n' "$EXPECTED" "$PKG" > EXPECTED-SHA256SUMS
 cmp -s SHA256SUMS EXPECTED-SHA256SUMS || { echo "发布摘要不匹配，停止安装"; exit 1; }
 sha256sum -c EXPECTED-SHA256SUMS
 
-BACKUP="$(mktemp -d /root/tgeek-dns-v22-r4-install.XXXXXX)"
+BACKUP="$(mktemp -d /root/tgeek-dns-v22-r5-install.XXXXXX)"
 sysupgrade -b "$BACKUP/system-config.tar.gz"
 test -s "$BACKUP/system-config.tar.gz"
 echo "配置备份：$BACKUP"
