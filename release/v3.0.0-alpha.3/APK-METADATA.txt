@@ -1,0 +1,238 @@
+#%SCHEMA: 676B6370
+# ADB block, size: 2016, compat: 0, ver: 0
+info:
+  name: tgeek-dns-engine
+  version: 3.0.0-r3
+  hashes: 564382775d98d06b0d8b835ed7c385c31d323e7a
+  description: TGEEK DNS Engine V3 development native configuration coordinator
+  arch: noarch
+  maintainer: TGEEK
+  installed-size: 240361
+  depends: # 4 items
+    - bind-dig
+    - luci-base
+    - python3
+    - rpcd
+paths: # 18 items
+  - acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: etc
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: etc/init.d
+    acl:
+      mode: 0755
+      user: root
+      group: root
+    files: # 1 items
+      - name: tgeek-dns-engine
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 414
+        mtime: 1797599640
+        hash: 15700875e998cb9de3fa9a50ecee826732a2b2415dbb2019cf0581afbb098f14
+  - name: usr
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: usr/bin
+    acl:
+      mode: 0755
+      user: root
+      group: root
+    files: # 1 items
+      - name: tgeek-dns
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 74
+        mtime: 1797599640
+        hash: 860c462011d1956b60b0d9370c989abe3813d3eabf9bab97331606cdd5af75e1
+  - name: usr/libexec
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: usr/libexec/rpcd
+    acl:
+      mode: 0755
+      user: root
+      group: root
+    files: # 1 items
+      - name: tgeek-dns
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 71
+        mtime: 1797599640
+        hash: cfde6208fe439e2416ab769374908d2928cb8938ec34b915d8b0c57b0ecb2de5
+  - name: usr/libexec/tgeek-dns-v21
+    acl:
+      mode: 0755
+      user: root
+      group: root
+    files: # 8 items
+      - name: ads_v3.py
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 4457
+        mtime: 1797599640
+        hash: 9fa7907a2d693168f68385811d0bf9c4f89f434d4be17a5dbb3ac9c899148da6
+      - name: audit.py
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 4032
+        mtime: 1797599640
+        hash: b5492458dd8e7dc1bcae04fa3ad3b2531302753c0f0a3608ffba21060d07db0f
+      - name: diagnostic.py
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 17520
+        mtime: 1797599640
+        hash: e139c4bee478710cab7baa92a8354b218c2f06fd77acf6649cfd4310a2cb9795
+      - name: engine.py
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 25674
+        mtime: 1797599640
+        hash: e2e538c44331f64881f883c91080a1257eddee9e7c57d4c6a40a867ba435db1a
+      - name: migration.py
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 31155
+        mtime: 1797599640
+        hash: e4e9b43fbdf861151c67ed0c018c7b5f13d72a2f457f4f63e084935807f516e4
+      - name: native.py
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 85533
+        mtime: 1797599640
+        hash: d4c65074ce081a150ffa3f49f460472b1415c037ca395cec4de23e9581b87c55
+      - name: production.py
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 34823
+        mtime: 1797599640
+        hash: 42daa533798ba261d785684e11f98a251ebb9d298676d8a8359f7bd867f8d4ba
+      - name: rpc.py
+        acl:
+          mode: 0755
+          user: root
+          group: root
+        size: 8565
+        mtime: 1797599640
+        hash: efc6d661acdeb82442e1d84d8a053a45fefdefc3f9ed70a740e39a64b8eec9a7
+  - name: usr/share
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: usr/share/luci
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: usr/share/luci/menu.d
+    acl:
+      mode: 0755
+      user: root
+      group: root
+    files: # 1 items
+      - name: luci-app-tgeek-dns-engine.json
+        acl:
+          mode: 0644
+          user: root
+          group: root
+        size: 210
+        mtime: 1797599640
+        hash: 7cb3246e10edf40f1a9fe773e91a52fe9bf9d5bda2404efab6db7d464a72a65f
+  - name: usr/share/rpcd
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: usr/share/rpcd/acl.d
+    acl:
+      mode: 0755
+      user: root
+      group: root
+    files: # 1 items
+      - name: luci-app-tgeek-dns-engine.json
+        acl:
+          mode: 0644
+          user: root
+          group: root
+        size: 222
+        mtime: 1797599640
+        hash: 21a3ad67405e458ed17a8e096b74a78732b9e2b23452c9df8122acac6da7c5b8
+  - name: www
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: www/luci-static
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: www/luci-static/resources
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: www/luci-static/resources/view
+    acl:
+      mode: 0755
+      user: root
+      group: root
+  - name: www/luci-static/resources/view/tgeek-dns
+    acl:
+      mode: 0755
+      user: root
+      group: root
+    files: # 1 items
+      - name: overview.js
+        acl:
+          mode: 0644
+          user: root
+          group: root
+        size: 27611
+        mtime: 1797599640
+        hash: acafe98c30c173546ad6be04d6685fbd933459b5140d3137cfa653f860b663c5
+# data block, size: 422
+# data block, size: 82
+# data block, size: 79
+# data block, size: 4465
+# data block, size: 4040
+# data block, size: 17528
+# data block, size: 25682
+# data block, size: 31163
+# data block, size: 85541
+# data block, size: 34831
+# data block, size: 8573
+# data block, size: 218
+# data block, size: 230
+# data block, size: 27619
