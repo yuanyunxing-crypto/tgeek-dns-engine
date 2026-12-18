@@ -18,7 +18,7 @@ BASE=e.BASE
 JOB=BASE/"luci-job.json"
 METHODS={"status":{}, "start":{"action":"", "confirm":True, "group":"","settings":""}}
 COMMANDS={"scan":["migrate","--dry-run"],"apply":["migrate","--apply"],
-          "rollback":["migrate","--rollback"], "legacy-stop":["production-stop"],"native-check":["integration-check"],"native-apply":["integration-apply"],
+          "rollback":["migrate","--rollback"], "legacy-stop":["production-stop"],"native-check":["integration-check"],"native-diagnose":["integration-diagnose"],"native-apply":["integration-apply"],
           "native-confirm":["integration-confirm"],"native-stop":["integration-stop"],"native-update":["integration-update"],
           "native-ads-rollback":["integration-ads-rollback"],"native-settings":["integration-settings"]}
 
@@ -74,13 +74,13 @@ def status():
     pp=get(BASE/"native-plan.json")
     if isinstance(pp,dict):
         pp={k:pp.get(k) for k in ("version","group","groups","blockers","warnings","acl","plan_id","proxy_verification","tun_dns_plan")}
-    return {"version":e.VERSION,"integration":integration,"integration_plan":pp,"integration_result":get(BASE/"native-result.json"),"job":j,
+    return {"version":e.VERSION,"integration":integration,"integration_plan":pp,"diagnostic":get(BASE/"native-diagnostic.json"),"integration_result":get(BASE/"native-result.json"),"job":j,
             "plan":p,"migration":r,"test":t,"check":c}
 
 def start(arg):
     action=arg.get("action")
     if action not in COMMANDS:return {"ok":False,"message":"未知操作"}
-    if action not in ("scan","native-check") and arg.get("confirm") is not True:
+    if action not in ("scan","native-check","native-diagnose") and arg.get("confirm") is not True:
         return {"ok":False,"message":"需明确确认操作"}
     if action in ("scan","apply","rollback") and native.active():
         return {"ok":False,"message":"先停止联合配置"}
