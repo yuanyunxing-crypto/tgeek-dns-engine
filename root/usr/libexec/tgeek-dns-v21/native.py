@@ -56,20 +56,47 @@ MOS_FIELDS={"configfile":str(CUSTOM),"listen_port":"53","redirect":"0","local_dn
 OWNED_PATHS=(CUSTOM,INCLUDE)
 SET4="tdge22_v4"
 SET6="tdge22_v6"
-FW_CHAINS=("tdge22_dns_classify","tdge22_dns_input")
-FW_SETS=(SET4,SET6)
+SCOPE="tdge22_scope"
+READY="tdge22_ready"
+FW_CHAINS=("tdge22_dns_classify","tdge22_dns_input","tdge22_dns_guard","tdge22_dns_output")
+FW_SETS=(SET4,SET6,SCOPE,READY)
 FW_NAMES=FW_CHAINS+FW_SETS
-FW_TEXT='''# TGEEK DNS Engine V2.2: only DNS classification; no packet proxy marks.
+FW_TEXT='''# TGEEK DNS Engine V2.2 r4: scoped fail-closed DNS guard; no proxy marks.
+set tdge22_scope {
+    type ifname
+    # SCOPE_ELEMENTS
+}
+set tdge22_ready {
+    type ifname
+    flags timeout
+    timeout 12s
+    gc-interval 1s
+}
+# Guard before Nikki mangle/TUN and NAT, including established DNS flows.
+chain tdge22_dns_guard {
+    type filter hook prerouting priority -175; policy accept;
+    iifname @tdge22_scope meta l4proto { tcp, udp } th dport { 853, 1053, 5335, 5354, 5533 } counter drop comment "TGEEK DNS encrypted/alternate port blocked"
+    iifname @tdge22_scope ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 } meta l4proto { tcp, udp } th dport 443 counter drop comment "TGEEK DNS known IPv4 DoH blocked"
+    iifname @tdge22_scope ip6 daddr { 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844 } meta l4proto { tcp, udp } th dport 443 counter drop comment "TGEEK DNS known IPv6 DoH blocked"
+    iifname @tdge22_scope fib daddr type != local meta l4proto { tcp, udp } th dport 53 counter drop comment "TGEEK DNS external resolver blocked"
+    iifname @tdge22_scope meta l4proto { tcp, udp } th dport 53 iifname @tdge22_ready return
+    iifname @tdge22_scope meta l4proto { tcp, udp } th dport 53 counter drop comment "TGEEK DNS classification unavailable"
+}
+# Explicit foreign DoH must go through the selected Nikki proxy, never a local direct socket.
+chain tdge22_dns_output {
+    type filter hook output priority -175; policy accept;
+    ip daddr { 1.1.1.1, 8.8.8.8 } meta l4proto { tcp, udp } th dport 443 counter drop comment "TGEEK DNS foreign DoH direct blocked"
+}
 set tdge22_v4 {
     type ifname . ether_addr
     flags timeout
-    timeout 15s
+    timeout 20s
     gc-interval 1s
 }
 set tdge22_v6 {
     type ifname . ether_addr
     flags timeout
-    timeout 15s
+    timeout 20s
     gc-interval 1s
 }
 chain tdge22_dns_classify {
@@ -80,11 +107,20 @@ chain tdge22_dns_classify {
 chain tdge22_dns_input {
     type filter hook input priority filter - 10; policy accept;
     iifname "lo" return
-    meta nfproto ipv4 iifname . ether saddr @tdge22_v4 meta l4proto { tcp, udp } th dport 5533 ct status dnat return
-    meta nfproto ipv6 iifname . ether saddr @tdge22_v6 meta l4proto { tcp, udp } th dport 5533 ct status dnat return
-    meta l4proto { tcp, udp } th dport 5533 counter drop
+    meta nfproto ipv4 iifname @tdge22_ready iifname . ether saddr @tdge22_v4 meta l4proto { tcp, udp } th dport 5533 ct status dnat return
+    meta nfproto ipv6 iifname @tdge22_ready iifname . ether saddr @tdge22_v6 meta l4proto { tcp, udp } th dport 5533 ct status dnat return
+    meta l4proto { tcp, udp } th dport { 1053, 5335, 5354, 5533 } counter drop
+    iifname @tdge22_scope meta nfproto ipv4 iifname . ether saddr @tdge22_v4 meta l4proto { tcp, udp } th dport 53 counter drop comment "TGEEK DNS proxy wrong main port"
+    iifname @tdge22_scope meta nfproto ipv6 iifname . ether saddr @tdge22_v6 meta l4proto { tcp, udp } th dport 53 counter drop comment "TGEEK DNS proxy wrong main port"
+    iifname @tdge22_scope meta l4proto { tcp, udp } th dport 53 iifname @tdge22_ready return
+    iifname @tdge22_scope meta l4proto { tcp, udp } th dport 53 counter drop
 }
 '''
+
+def firewall_text(interfaces):
+    if not interfaces or len(interfaces)>32 or not all(IFACE.fullmatch(i) and i!="lo" for i in interfaces):
+        raise e.Blocked("防泄露接口范围无效")
+    return FW_TEXT.replace("# SCOPE_ELEMENTS", "elements = { "+", ".join(json.dumps(i) for i in sorted(set(interfaces)))+" }")
 
 def private(p):
     p.mkdir(parents=True,mode=0o700,exist_ok=True)
@@ -367,7 +403,7 @@ def classify():
     interfaces={x.strip().strip('"') for x in match[1].split(",")}
     fam=set_values(nft_text("set","proxy_nfproto"),"proxy_nfproto")
     want={f for f in ("ipv4","ipv6") if legacy.get("nikki.proxy."+f+"_proxy")=="1"}
-    if fam!=want or "ipv4" not in fam:raise e.Blocked("Nikki 生效地址族与配置不一致")
+    if fam!=want or fam!={"ipv4","ipv6"}:raise e.Blocked("严格防泄露预览要求 Nikki IPv4 与 IPv6 代理均启用并生效")
     dnsset=nft_text("set","dns_hijack_nfproto")
     if dnsset and set_values(dnsset,"dns_hijack_nfproto"):raise e.Blocked("发现生效 DNS 劫持")
     modes={legacy.get("nikki.proxy."+x+"_mode") for x in ("tcp","udp")}
@@ -382,14 +418,49 @@ def nft_batch(text):
     except (OSError,subprocess.TimeoutExpired):raise e.Blocked("nft 分类更新失败")
     if p.returncode:raise e.Blocked("nft 分类更新失败")
 
-def fw_objects():
+def fw_rows():
     """Fail closed when nft cannot be read; do not confuse missing objects with command failure."""
     data=json.loads(e.run(["nft","-j","list","table","inet","fw4"],seconds=10))
     rows=data.get("nftables") if isinstance(data,dict) else None
     if not isinstance(rows,list) or not any(x.get("table",{}).get("name")=="fw4" and x.get("table",{}).get("family")=="inet" for x in rows):
         raise e.Blocked("无法确认 inet fw4")
+    return rows
+
+def fw_objects():
+    rows=fw_rows()
     return [name for kind,names in (("chain",FW_CHAINS),("set",FW_SETS)) for name in names
             if any(x.get(kind,{}).get("name")==name for x in rows)]
+
+def fw_fingerprint():
+    """Hash live owned rules, hooks and static scope, excluding runtime counters/leases."""
+    rows=fw_rows()
+    names={r[k].get("name") for r in rows for k in ("chain","set") if k in r}
+    if not set(FW_NAMES)<=names:raise e.Blocked("防泄露规则或集合缺失")
+    def clean(x):
+        if isinstance(x,list):return [clean(v) for v in x]
+        if isinstance(x,dict):return {k:clean(v) for k,v in x.items() if k not in ("handle","index","packets","bytes")}
+        return x
+    owned=[]
+    for row in rows:
+        for kind in ("chain","set","rule"):
+            obj=row.get(kind,{})
+            if obj.get("name",obj.get("chain")) not in FW_NAMES:continue
+            obj=copy.deepcopy(obj)
+            if kind=="set" and obj["name"]!=SCOPE:obj.pop("elem",None)
+            owned.append({kind:clean(obj)})
+    return m.canonical(owned)
+
+def ready_interfaces():
+    rows=json.loads(e.run(["nft","-j","list","set","inet","fw4",READY],seconds=4)).get("nftables",[])
+    obj=next((x["set"] for x in rows if x.get("set",{}).get("name")==READY),None)
+    if obj is None:raise e.Blocked("DNS 分类租约集合缺失")
+    result=set()
+    for val in obj.get("elem",[]):
+        elem=val.get("elem",{}) if isinstance(val,dict) else {}
+        if isinstance(val,str):result.add(val)
+        elif isinstance(elem,dict) and isinstance(elem.get("val"),str) and elem.get("expires",1)>0:
+            result.add(elem["val"])
+    return result
 
 def cleanup_fw_residue(j):
     """Rollback only: remove exact empty chains left by fw4 reload, never flush third-party rules."""
@@ -413,7 +484,8 @@ def cleanup_fw_residue(j):
         rows=data.get("nftables") if isinstance(data,dict) else None
         if not isinstance(rows,list):raise e.Blocked("残留集合无法读取")
         sets=[x["set"] for x in rows if "set" in x and x["set"].get("name")==name]
-        if len(sets)!=1 or sets[0].get("type") not in (["ifname","ether_addr"],"ifname . ether_addr") or "timeout" not in sets[0].get("flags",[]):
+        expected=(["ifname","ether_addr"],"ifname . ether_addr") if name in (SET4,SET6) else ("ifname",["ifname"])
+        if len(sets)!=1 or sets[0].get("type") not in expected or (("timeout" in sets[0].get("flags",[])) != (name!=SCOPE)):
             raise e.Blocked("联合 DNS 残留集合结构异常："+name)
     batch="".join(f"delete {kind} inet fw4 {name}\n" for kind,objects in (("chain",FW_CHAINS),("set",FW_SETS)) for name in objects if name in names)
     # nft validates the entire transaction first; references from any other rule block deletion.
@@ -426,12 +498,14 @@ def cleanup_fw_residue(j):
 
 def sync_sets(data=None):
     # Update both sets atomically. Kernel expires every member if the coordinator stops.
-    lines=[f"flush set inet fw4 {s}" for s in (SET4,SET6)]
+    lines=[f"flush set inet fw4 {s}" for s in (SET4,SET6,READY)]
     if data:
+        if set(data["families"])!={"ipv4","ipv6"}:raise e.Blocked("防泄露需双栈分类")
         for family,tag in (("ipv4",SET4),("ipv6",SET6)):
             if family not in data["families"]:continue
-            values=", ".join(f'"{i}" . {a} timeout 15s' for i in data["interfaces"] for a in data["macs"])
+            values=", ".join(f'"{i}" . {a} timeout 20s' for i in data["interfaces"] for a in data["macs"])
             if values:lines.append(f"add element inet fw4 {tag} {{ {values} }}")
+        lines.append(f"add element inet fw4 {READY} {{ "+", ".join(f'{json.dumps(i)} timeout 12s' for i in data["interfaces"])+" }")
     nft_batch("\n".join(lines)+"\n")
 
 def pause():
@@ -486,7 +560,7 @@ def preflight():
         if dns.get("listen","").rsplit(":",1)[-1]!="1053" or dns.get("proxy-server-nameserver-policy"):
             b.append("Nikki 1053 或节点解析策略不兼容")
         result["tun_dns_plan"]=tun_dns_plan(runtime,allow_inherited=True)
-        acl=classify();result["acl"]={"mac_count":len(acl["macs"]),"interfaces":len(acl["interfaces"]),"families":acl["families"]}
+        acl=classify();result["scope"]=acl["interfaces"];result["acl"]={"mac_count":len(acl["macs"]),"interfaces":len(acl["interfaces"]),"families":acl["families"]}
         original=e.load(e.NATIVE)
         if str((original.get("api") or {}).get("http","")).rsplit(":",1)[-1]!="9091":b.append("本预览要求原生统计 API 9091")
         build_config(original,opts,STATE/"rules",apple=legacy.get("mosdns.config.apple_optimization")=="1",adblock=legacy.get("mosdns.config.adblock")=="1")
@@ -498,8 +572,8 @@ def preflight():
         b.append(str(ex) if isinstance(ex,e.Blocked) else "环境检查异常，未修改任何原生配置")
     result["warnings"]=["只同步已核验 MAC/DNS 路径，不修改代理规则；其他 ACL 结构暂不支持。",
                         "切换原生 MosDNS 自定义配置后，部分原版预设控件隐藏；通过 TGEEK 修改管理参数。",
-                        "必须实测两个设备、IPv6、内网名称、实际 WAN 出口。仅路由器本地 DNS 53 请求分类，不拦截应用 DoH/DoT。",
-                        "ACL 同步有最长 15 秒超时窗口；旧客户端 Fake-IP 缓存/NAT 会话可能需要刷新。",
+                        "严格保护 Nikki 已核验 LAN 接口：禁止外部 TCP/UDP 53、853、直访内部 DNS 端口及常见 Google/Cloudflare 固定 DoH IP:443；其他应用 DoH 无法通用识别。",
+                        "分类租约过期/失效时，两类设备 DNS 均暂停，不回落；变更 Nikki ACL 最长约 15 秒同步窗口，新增接口须先恢复再部署。旧客户端缓存需刷新。",
                         "应用时短暂重启原版 MosDNS、Nikki、dnsmasq，需局域网现场操作。"]
     result["plan_id"]=m.canonical({k:v for k,v in result.items() if k!="proxy_verification"})
     return result
@@ -699,7 +773,8 @@ def apply():
         save(STATE/"native-base.json",original)
         write(CUSTOM,json.dumps(cfg,ensure_ascii=False,indent=2)+"\n")
         if str(NIKKI_MIXIN) in j["manifest"]:write(NIKKI_MIXIN,empty_mixin()+TUN_DNS_MIXIN)
-        write(INCLUDE,FW_TEXT,0o644);fw_reload()
+        write(INCLUDE,firewall_text(fresh["scope"]),0o644);fw_reload()
+        j["fw_hash"]=fw_fingerprint();journal(j)
         # Ensure coordinator is enabled before any native service configuration changes.
         legacy.svc(legacy.SERVICE,"enable")
         legacy.svc(legacy.SERVICE,"start")
@@ -716,6 +791,7 @@ def apply():
                 r=legacy.rt();verify_dns(r,opts,j["suffixes"])
                 if legacy.runtime_fingerprint(r)!=fresh["routing_hash"] or tun_routing_hash(r)!=fresh["tun_routing_hash"]:raise e.Blocked("Nikki 流量规则或 TUN 非 DNS 参数改变")
                 acl=classify()
+                if acl["interfaces"]!=fresh["scope"]:raise e.Blocked("Nikki 入站接口已改变")
                 if not legacy.group_ok(r,opts["group"]):raise e.Blocked("国外代理组出口未核验")
                 break
             except (e.Blocked,OSError,ValueError) as ex:
@@ -723,6 +799,7 @@ def apply():
                 time.sleep(2)
         else:raise e.Blocked("Nikki 生效配置未通过："+last_error)
         health()
+        if fw_fingerprint()!=j["fw_hash"]:raise e.Blocked("防泄露规则发生变化")
         j["files_after"]={str(p):e.sha(p) for p in owned_paths(j)}
         j["new_after"]=section_values(new)
         j["state"]="trial";j["deadline"]=int(time.time())+300;journal(j)
@@ -741,7 +818,10 @@ def verify_active(j,opts):
     if section_values(j["new"])!=j["new_after"]:raise e.Blocked("Nikki DNS 节点配置发生变化")
     verify_dns(legacy.rt(),opts,j["suffixes"])
     if e.run(["uci","changes","nikki"],required=False):raise e.Blocked("Nikki 存在未提交修改")
-    return classify()
+    acl=classify()
+    if acl["interfaces"]!=j.get("plan",{}).get("scope"):raise e.Blocked("Nikki 入站接口改变，请恢复后重新部署")
+    if fw_fingerprint()!=j.get("fw_hash"):raise e.Blocked("防泄露规则缺失或发生变化")
+    return acl
 
 def confirm(j):
     if j.get("state")!="trial" or int(time.time())>=j["deadline"]:raise e.Blocked("没有有效的试运行，请安全恢复")
@@ -871,13 +951,22 @@ def status():
             "native_mosdns":e.run(["/etc/init.d/mosdns","status"],required=False)}
     # Avoid stale success after a monitor failure/window.
     if not result["active"]:result["sync"]={"ok":False,"reason":"联合配置尚未启用"}
-    elif time.time()-sync.get("at",0)>15:result["sync"]={"ok":False,"reason":"分类未同步或超时"}
-    if result["active"]:result["metrics"]=metrics()
+    elif time.time()-sync.get("at",0)>=12:result["sync"]={"ok":False,"reason":"分类未同步或超时"}
+    if result["active"]:
+        result["metrics"]=metrics()
+        try:
+            intact=fw_fingerprint()==j.get("fw_hash")
+            scope=j.get("plan",{}).get("scope",[])
+            ready=bool(scope) and ready_interfaces()==set(scope)
+            result["guard"]={"intact":intact,"ready":intact and ready and result["sync"].get("ok") is True,"scope":scope}
+        except (e.Blocked,OSError,ValueError,TypeError):
+            result["guard"]={"intact":False,"ready":False}
+    else:result["guard"]={"intact":False,"ready":False}
     return result
 
 def monitor():
     """Only a coordinator. The original service owns all DNS sockets."""
-    last_group=0;group_ok=False;last_update_date=None
+    last_update_date=None
     while True:
         try:
             j=read(JOURNAL,{})
@@ -900,9 +989,7 @@ def monitor():
                 j=read(JOURNAL,{})
                 opts=settings()
                 acl=verify_active(j,opts)
-                if time.monotonic()-last_group>20:
-                    group_ok=legacy.group_ok(legacy.rt(),opts["group"]);last_group=time.monotonic()
-                if not group_ok:raise e.Blocked("未能核验有效国外 DNS 代理组")
+                if not legacy.group_ok(legacy.rt(),opts["group"]):raise e.Blocked("未能核验有效国外 DNS 代理组")
                 sync_sets(acl)
                 save(SYNC,{"ok":True,"at":int(time.time()),"mac_count":len(acl["macs"]),"families":acl["families"],"interfaces":len(acl["interfaces"])})
             today=time.strftime("%Y-%m-%d")
