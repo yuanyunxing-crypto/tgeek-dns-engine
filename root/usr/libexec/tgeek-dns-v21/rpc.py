@@ -73,7 +73,9 @@ def status():
     integration=native.status()
     pp=get(BASE/"native-plan.json")
     if isinstance(pp,dict):
-        pp={k:pp.get(k) for k in ("version","group","groups","blockers","warnings","acl","plan_id","proxy_verification","tun_dns_plan")}
+        pp={k:pp.get(k) for k in ("version","group","groups","blockers","warnings","acl","plan_id","proxy_verification","tun_dns_plan","geo_export")}
+    if isinstance(pp,dict) and isinstance(pp.get("geo_export"),dict):
+        gp=pp["geo_export"];pp["geo_export"]={"tags":gp.get("tags",[]),"count":len(gp.get("files",[]))}
     return {"version":e.VERSION,"integration":integration,"integration_plan":pp,"diagnostic":get(BASE/"native-diagnostic.json"),"integration_result":get(BASE/"native-result.json"),"job":j,
             "plan":p,"migration":r,"test":t,"check":c}
 
