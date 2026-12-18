@@ -1,0 +1,108 @@
+test_cleanup_no_residue_no_mutation (test_diagnostic.DiagnosticTest.test_cleanup_no_residue_no_mutation) ... ok
+test_cleanup_only_empty_owned_rules (test_diagnostic.DiagnosticTest.test_cleanup_only_empty_owned_rules) ... ok
+test_cleanup_refuses_nonempty_chain (test_diagnostic.DiagnosticTest.test_cleanup_refuses_nonempty_chain) ... ok
+test_detect_reentry_to_proxy_path (test_diagnostic.DiagnosticTest.test_detect_reentry_to_proxy_path) ... ok
+test_direct_real_not_fake_or_reserved (test_diagnostic.DiagnosticTest.test_direct_real_not_fake_or_reserved) ... ok
+test_fw_objects_detect_orphan_set (test_diagnostic.DiagnosticTest.test_fw_objects_detect_orphan_set) ... ok
+test_graph_separates_same_process_ports (test_diagnostic.DiagnosticTest.test_graph_separates_same_process_ports) ... ok
+test_cache_limits (test_engine.ConfigTest.test_cache_limits) ... ok
+test_foreign_delegates_without_cache (test_engine.ConfigTest.test_foreign_delegates_without_cache) ... ok
+test_only_loopback_listeners (test_engine.ConfigTest.test_only_loopback_listeners) ... ok
+test_private_rejected_before_upstream (test_engine.ConfigTest.test_private_rejected_before_upstream) ... ok
+test_single_shared_cache (test_engine.ConfigTest.test_single_shared_cache) ... ok
+test_suffix (test_engine.ConfigTest.test_suffix) ... ok
+test_terminal_domestic (test_engine.ConfigTest.test_terminal_domestic) ... ok
+test_unique_tags (test_engine.ConfigTest.test_unique_tags) ... ok
+test_cycle (test_engine.GraphTest.test_cycle) ... ok
+test_does_not_emit_secrets (test_engine.GraphTest.test_does_not_emit_secrets) ... ok
+test_fake_ip (test_engine.GraphTest.test_fake_ip) ... ok
+test_ipv6 (test_engine.GraphTest.test_ipv6) ... ok
+test_policy_values_and_local_lan_address (test_engine.GraphTest.test_policy_values_and_local_lan_address) ... ok
+test_public_ignored (test_engine.GraphTest.test_public_ignored) ... ok
+test_reject_preview_reference (test_engine.GraphTest.test_reject_preview_reference) ... ok
+test_self_cycle (test_engine.GraphTest.test_self_cycle) ... ok
+test_dig_answer (test_engine.QueryTest.test_dig_answer) ... ok
+test_refused (test_engine.QueryTest.test_refused) ... ok
+test_apply_failure_rolls_back_modified_file (test_migration.MigrationTest.test_apply_failure_rolls_back_modified_file) ... ok
+test_backup_corruption_refused (test_migration.MigrationTest.test_backup_corruption_refused) ... ok
+test_cron_preserves_other_jobs (test_migration.MigrationTest.test_cron_preserves_other_jobs) ... ok
+test_guard_exact (test_migration.MigrationTest.test_guard_exact) ... ok
+test_luci_acl_has_no_wildcard_access (test_migration.MigrationTest.test_luci_acl_has_no_wildcard_access) ... ok
+test_manifest_sha256_160 (test_migration.MigrationTest.test_manifest_sha256_160) ... ok
+test_manual_rollback_rejects_post_migration_drift (test_migration.MigrationTest.test_manual_rollback_rejects_post_migration_drift) ... ok
+test_multiple_or_broken_markers_refused (test_migration.MigrationTest.test_multiple_or_broken_markers_refused) ... ok
+test_nikki_hash_excludes_only_owned_ads (test_migration.MigrationTest.test_nikki_hash_excludes_only_owned_ads) ... ok
+test_remove_only_exact_local_ads (test_migration.MigrationTest.test_remove_only_exact_local_ads) ... ok
+test_rollback_restores_only_marked_path (test_migration.MigrationTest.test_rollback_restores_only_marked_path) ... ok
+test_rom_version_metadata (test_migration.MigrationTest.test_rom_version_metadata) ... ok
+test_rpc_get_rejects_symlink (test_migration.MigrationTest.test_rpc_get_rejects_symlink) ... ok
+test_rpc_rejects_arbitrary_action (test_migration.MigrationTest.test_rpc_rejects_arbitrary_action) ... ok
+test_rpc_status_rejects_symlink_base (test_migration.MigrationTest.test_rpc_status_rejects_symlink_base) ... ok
+test_whitelist_exact_section (test_migration.MigrationTest.test_whitelist_exact_section) ... ok
+test_acl_live_exact_allow_bypass (test_native.NativeTest.test_acl_live_exact_allow_bypass) ... ok
+test_ads_before_cache_and_nikki (test_native.NativeTest.test_ads_before_cache_and_nikki) ... ok
+test_company_tun_native_overwrite_and_validation (test_native.NativeTest.test_company_tun_native_overwrite_and_validation) ... ok
+test_custom_mode_requires_apple_only_when_enabled (test_native.NativeTest.test_custom_mode_requires_apple_only_when_enabled) ... ok
+test_dormant_mixin_guard_and_rollback_path (test_native.NativeTest.test_dormant_mixin_guard_and_rollback_path) ... ok
+test_guard_scope_and_expiry (test_native.NativeTest.test_guard_scope_and_expiry) ... ok
+test_health_reports_actual_dns_status (test_native.NativeTest.test_health_reports_actual_dns_status) ... ok
+test_native_geo_dependencies_and_original_type (test_native.NativeTest.test_native_geo_dependencies_and_original_type) ... ok
+test_native_one_config_three_ports (test_native.NativeTest.test_native_one_config_three_ports) ... ok
+test_native_rpc_mutations_require_confirmation (test_native.NativeTest.test_native_rpc_mutations_require_confirmation) ... ok
+test_native_rule_files_reject_missing_geosite_before_apply (test_native.NativeTest.test_native_rule_files_reject_missing_geosite_before_apply) ... ok
+test_nikki_native_override_source_guard (test_native.NativeTest.test_nikki_native_override_source_guard) ... ok
+test_no_duplicate_tags (test_native.NativeTest.test_no_duplicate_tags) ... ok
+test_no_native_dns_process_in_init (test_native.NativeTest.test_no_native_dns_process_in_init) ... ok
+test_only_dns_params_no_device_writes (test_native.NativeTest.test_only_dns_params_no_device_writes) ... ok
+test_r15_native_plugins_preserved (test_native.NativeTest.test_r15_native_plugins_preserved) ... ok
+test_rpc_exposes_current_plan_version_and_tun_summary (test_native.NativeTest.test_rpc_exposes_current_plan_version_and_tun_summary) ... ok
+test_rules_strict_and_dedup (test_native.NativeTest.test_rules_strict_and_dedup) ... ok
+test_subscriptions_validation (test_native.NativeTest.test_subscriptions_validation) ... ok
+test_sync_timed_and_dns_only (test_native.NativeTest.test_sync_timed_and_dns_only) ... ok
+test_tun_delete_list_and_restore (test_native.NativeTest.test_tun_delete_list_and_restore) ... ok
+test_tun_unrecognized_hijack_or_auto_route_blocked (test_native.NativeTest.test_tun_unrecognized_hijack_or_auto_route_blocked) ... ok
+test_update_failure_preserves_rule (test_native.NativeTest.test_update_failure_preserves_rule) ... ok
+test_acl_dns_flags_only (test_production.ProductionTest.test_acl_dns_flags_only) ... ok
+test_bypass_never_forwards_to_nikki (test_production.ProductionTest.test_bypass_never_forwards_to_nikki) ... ok
+test_company_nested_provider_selection (test_production.ProductionTest.test_company_nested_provider_selection) ... ok
+test_direct_listener_loopback_only (test_production.ProductionTest.test_direct_listener_loopback_only) ... ok
+test_expired_trial_not_confirmed (test_production.ProductionTest.test_expired_trial_not_confirmed) ... ok
+test_group_names_and_foreign_endpoints (test_production.ProductionTest.test_group_names_and_foreign_endpoints) ... ok
+test_loadbalance_rejects_direct (test_production.ProductionTest.test_loadbalance_rejects_direct) ... ok
+test_local_controller_rejects_remote (test_production.ProductionTest.test_local_controller_rejects_remote) ... ok
+test_local_routing_before_cache (test_production.ProductionTest.test_local_routing_before_cache) ... ok
+test_malformed_provider_refused (test_production.ProductionTest.test_malformed_provider_refused) ... ok
+test_production_requires_confirmation (test_production.ProductionTest.test_production_requires_confirmation) ... ok
+test_provider_api_and_bearer (test_production.ProductionTest.test_provider_api_and_bearer) ... ok
+test_provider_direct_unknown_missing_blocked (test_production.ProductionTest.test_provider_direct_unknown_missing_blocked) ... ok
+test_provider_duplicates_safe_only_for_equivalent_proxy_types (test_production.ProductionTest.test_provider_duplicates_safe_only_for_equivalent_proxy_types) ... ok
+test_provider_loadbalance_all_candidates_verified (test_production.ProductionTest.test_provider_loadbalance_all_candidates_verified) ... ok
+test_proxy_choice_rejects_direct_and_cycle (test_production.ProductionTest.test_proxy_choice_rejects_direct_and_cycle) ... ok
+test_trial_rollback_refuses_drift (test_production.ProductionTest.test_trial_rollback_refuses_drift) ... ok
+test_trial_rollback_restores_only_changed_config (test_production.ProductionTest.test_trial_rollback_restores_only_changed_config) ... ok
+test_audit_counts (test_r6.R6.test_audit_counts) ... ok
+test_bootstrap_only_https (test_r6.R6.test_bootstrap_only_https) ... ok
+test_bootstrap_strict (test_r6.R6.test_bootstrap_strict) ... ok
+test_dns_presets (test_r6.R6.test_dns_presets) ... ok
+test_metrics (test_r6.R6.test_metrics) ... ok
+test_no_capture_tool (test_r6.R6.test_no_capture_tool) ... ok
+test_restore_inactive_no_writes (test_r6.R6.test_restore_inactive_no_writes) ... ok
+test_apple_ali_only_all_entries (test_v3.V3.test_apple_ali_only_all_entries) ... ok
+test_conversions (test_v3.V3.test_conversions) ... ok
+test_failure_isolated_and_rollback (test_v3.V3.test_failure_isolated_and_rollback) ... ok
+test_fetch_outside_mutation_lock_and_reject_stale (test_v3.V3.test_fetch_outside_mutation_lock_and_reject_stale) ... ok
+test_presets (test_v3.V3.test_presets) ... ok
+test_slot_disabled_is_empty (test_v3.V3.test_slot_disabled_is_empty) ... ok
+test_source_metrics_attribution (test_v3.V3.test_source_metrics_attribution) ... ok
+
+----------------------------------------------------------------------
+Ran 96 tests in 0.086s
+
+OK
+{
+  "state": "rolled_back",
+  "backup": "/tmp/tmpbrwcigag",
+  "error": "injected DNS failure",
+  "rollback_errors": [],
+  "production_active": false
+}
