@@ -24,6 +24,9 @@ import production as legacy
 STATE=Path("/etc/tgeek-dns-engine/v22")
 BACKUPS=Path("/root/tgeek-dns-integration")
 CUSTOM=Path("/etc/mosdns/config_custom.yaml")
+DUMP_SCRIPT=Path("/usr/share/mosdns/mosdns.uc")
+GEO_KEY="mosdns.config.geosite_tags"
+GEO_TAG=re.compile(r"[A-Za-z0-9_!.@-]{1,128}")
 NIKKI_MIXIN=Path("/etc/nikki/mixin.yaml")
 NIKKI_INCLUDE=Path("/etc/nikki/scripts/include.sh")
 TUN_DNS_MIXIN="\n# TGEEK DNS Engine: explicit empty list; Mihomo defaults to 0.0.0.0:53 if omitted.\ntun:\n  dns-hijack: []\n"
@@ -223,7 +226,7 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
     rules=Path(rules)
     plugins=[]
     for tag in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist"):
-        if tag=="adlist" and not adblock:continue
+        if (tag=="adlist" and not adblock) or (tag=="geosite_apple" and not apple):continue
         item=native_tags(original,tag,("domain_set","adblock_set") if tag in ("blocklist","adlist") else "domain_set")
         if item:
             files=item.get("args",{}).get("files")
@@ -232,6 +235,7 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
             plugins.append(item)
     if not any(p["tag"]=="geosite_cn" for p in plugins):raise e.Blocked("原版 geosite_cn 缺失")
     if adblock and not any(p["tag"]=="adlist" for p in plugins):raise e.Blocked("原版广告规则未加载")
+    if apple and not any(p["tag"]=="geosite_apple" for p in plugins):raise e.Blocked("已启用 Apple 优化但原版 geosite_apple 缺失")
     for tag in ("hosts","redirect"):
         item=native_tags(original,tag,tag)
         if item:plugins.append(item)
@@ -285,6 +289,72 @@ def build_config(original,opts,rules,*,main=MAIN,proxy=PROXY,direct=DIRECT,local
         for family,addr in (("v4","127.0.0.1"),("v6","[::1]")):
             plugins.append(P(f"tg22_direct_{family}_{proto}",proto+"_server",{"listen":f"{addr}:{direct}","entry":"tg22_bypass"}))
     return {"log":copy.deepcopy(original.get("log",{"level":"warn"})),"api":{"http":f"127.0.0.1:{api}"},"plugins":plugins}
+
+def native_rule_files(cfg,*,roots=("/etc/mosdns/","/var/mosdns/")):
+    """Only imported native rule files, not TGEEK-managed rule files created on apply."""
+    files=[]
+    for p in cfg.get("plugins",[]):
+        if p.get("tag") not in ("geosite_cn","geosite_apple","whitelist","blocklist","greylist","ddnslist","adlist","hosts","redirect"):continue
+        values=p.get("args",{}).get("files")
+        if not isinstance(values,list) or not values:raise e.Blocked("原版规则文件配置异常："+p["tag"])
+        for val in values:
+            if not isinstance(val,str) or not any(val.startswith(r) for r in roots) or ".." in Path(val).parts:
+                raise e.Blocked("原版规则文件路径不受支持："+p["tag"])
+            if not Path(val).is_file() or not os.access(val,os.R_OK):
+                raise e.Blocked("原版规则文件缺失或不可读："+val)
+            # A generated GeoSite category must have real content, not an empty placeholder.
+            if Path(val).name.startswith("geosite_") and not Path(val).stat().st_size:
+                raise e.Blocked("原版 GeoSite 规则为空："+val)
+            files.append(val)
+    return sorted(set(files))
+
+def geo_export_tags(files,*,volatile="/var/mosdns/"):
+    """Derive custom-mode exporter tags from actual retained runtime dependencies."""
+    tags=set()
+    for val in files:
+        if not val.startswith(volatile):continue
+        x=Path(val).name
+        match=re.fullmatch(r"geosite_(.+)\.txt",x)
+        if not match or not GEO_TAG.fullmatch(match[1]) or str(Path(val).parent)+"/"!=volatile:
+            raise e.Blocked("自定义模式无法保证生成临时规则："+val)
+        if match[1] not in ("cn","geolocation-!cn"):tags.add(match[1])
+    return sorted(tags)
+
+def exporter_supported(text):
+    # Native custom-mode exporter deletes prior geo*.txt then restores explicit geosite_tags.
+    return all(t in text for t in ("function v2dat_dump()", "rm -f /var/mosdns/geo*.txt",
+        'if (configfile === "/var/etc/mosdns.json")', "geo2txt geosite -f ${v2dat_dir}/geosite.dat -e cn -e 'geolocation-!cn' -o /var/mosdns",
+        "to_array(uci_cursor.get('mosdns', 'config', 'geosite_tags'))",
+        "geo2txt geosite -f ${v2dat_dir}/geosite.dat ${tags_str} -o /var/mosdns"))
+
+def geo_original_kind(export):
+    section=False;kinds=[]
+    for line in export.splitlines():
+        line=line.strip()
+        if not line or line.startswith("#"):continue
+        parts=shlex.split(line)
+        if parts and parts[0]=="config":section=len(parts)>=3 and parts[2]=="config"
+        elif section and len(parts)>=3 and parts[1]=="geosite_tags" and parts[0] in ("option","list"):kinds.append(parts[0])
+    if not kinds:return None
+    if set(kinds)=={"list"}:return True
+    if kinds==["option"]:return False
+    raise e.Blocked("原有 geosite_tags 类型异常")
+
+def geo_export_plan(cfg,db):
+    files=native_rule_files(cfg)
+    extra=geo_export_tags(files)
+    if not extra:return {"files":files,"tags":[],"update":False}
+    if not shutil.which("geo2txt") or not m.matches(str(DUMP_SCRIPT),db.get(str(DUMP_SCRIPT))) or not exporter_supported(DUMP_SCRIPT.read_text()):
+        raise e.Blocked("无法核验原版 MosDNS GeoSite 自定义标签导出机制")
+    if not Path("/usr/share/v2ray/geosite.dat").is_file():raise e.Blocked("缺少原版 geosite.dat")
+    old=read_key(GEO_KEY)
+    kind=geo_original_kind(e.run(["uci","export","mosdns"]))
+    if (old is None)!=(kind is None):raise e.Blocked("无法核验原有 geosite_tags 类型")
+    prior=[x for v in (old or []) for x in v.split()]
+    if not all(GEO_TAG.fullmatch(x) for x in prior):raise e.Blocked("原有 GeoSite 标签包含不支持的字符")
+    merged=list(dict.fromkeys(prior+extra))
+    return {"files":files,"tags":extra,"update":kind is not True or merged!=old,
+            "desired":merged,"before":old,"before_list":kind if kind is not None else True}
 
 def nft_text(kind,name):
     return e.run(["nft","list",kind,"inet","nikki",name],required=False)
@@ -563,15 +633,16 @@ def preflight():
         acl=classify();result["scope"]=acl["interfaces"];result["acl"]={"mac_count":len(acl["macs"]),"interfaces":len(acl["interfaces"]),"families":acl["families"]}
         original=e.load(e.NATIVE)
         if str((original.get("api") or {}).get("http","")).rsplit(":",1)[-1]!="9091":b.append("本预览要求原生统计 API 9091")
-        build_config(original,opts,STATE/"rules",apple=legacy.get("mosdns.config.apple_optimization")=="1",adblock=legacy.get("mosdns.config.adblock")=="1")
-        result["hashes"]=m.file_state(("/etc/config/dhcp","/etc/config/nikki","/etc/config/mosdns","/etc/config/firewall","/etc/config/network",str(CUSTOM),str(INCLUDE),str(e.NATIVE),"/etc/init.d/nikki",str(NIKKI_INCLUDE),str(NIKKI_MIXIN)))
+        cfg=build_config(original,opts,STATE/"rules",apple=legacy.get("mosdns.config.apple_optimization")=="1",adblock=legacy.get("mosdns.config.adblock")=="1")
+        result["geo_export"]=geo_export_plan(cfg,db)
+        result["hashes"]=m.file_state(("/etc/config/dhcp","/etc/config/nikki","/etc/config/mosdns","/etc/config/firewall","/etc/config/network",str(CUSTOM),str(INCLUDE),str(e.NATIVE),"/etc/init.d/nikki",str(NIKKI_INCLUDE),str(NIKKI_MIXIN),str(DUMP_SCRIPT)))
         result["settings_hash"]=m.canonical(opts)
         result["routing_hash"]=legacy.runtime_fingerprint(runtime)
         result["tun_routing_hash"]=tun_routing_hash(runtime)
     except (OSError,ValueError,TypeError,KeyError,e.Blocked) as ex:
         b.append(str(ex) if isinstance(ex,e.Blocked) else "环境检查异常，未修改任何原生配置")
     result["warnings"]=["只同步已核验 MAC/DNS 路径，不修改代理规则；其他 ACL 结构暂不支持。",
-                        "切换原生 MosDNS 自定义配置后，部分原版预设控件隐藏；通过 TGEEK 修改管理参数。",
+                        "切换原生 MosDNS 自定义配置后，自动同步所需原生 GeoSite 导出标签；回退恢复原标签及类型。部分原版预设控件隐藏。",
                         "严格保护 Nikki 已核验 LAN 接口：禁止外部 TCP/UDP 53、853、直访内部 DNS 端口及常见 Google/Cloudflare 固定 DoH IP:443；其他应用 DoH 无法通用识别。",
                         "分类租约过期/失效时，两类设备 DNS 均暂停，不回落；变更 Nikki ACL 最长约 15 秒同步窗口，新增接口须先恢复再部署。旧客户端缓存需刷新。",
                         "应用时短暂重启原版 MosDNS、Nikki、dnsmasq，需局域网现场操作。"]
@@ -602,10 +673,11 @@ def set_value(key,value,islist=False):
 def current_managed(j):
     return {k:read_key(k) for k in j["keys"]}
 
-def prepare_uci(runtime,opts):
+def prepare_uci(runtime,opts,geo=None):
     updates={}
     for k,v in DH_FIELDS.items():updates["dhcp.@dnsmasq[0]."+k]=([v],False)
     for k,v in MOS_FIELDS.items():updates["mosdns.config."+k]=([v],False)
+    if geo and geo.get("update"):updates[GEO_KEY]=(geo["desired"],True)
     for k,v in NIK_FIELDS.items():updates["nikki.mixin."+k]=([v],False)
     if tun_dns_plan(runtime,allow_inherited=True)["overwrite"]:
         # Nikki init deletes the inherited key; its ucode trims an empty list.
@@ -663,17 +735,35 @@ def fw_reload():
 
 def health():
     for port in (MAIN,DIRECT,PROXY):
+        last="未收到应答"
         for _ in range(5):
             try:
-                if legacy.query_ok(port,"127.0.0.1","www.baidu.com"):break
-            except (e.Blocked,OSError):pass
+                q=e.query(port,"127.0.0.1","www.baidu.com")
+                last=str(q["status"])+" / "+str(len(q["answers"]))+" 条地址"
+                if q["status"]=="NOERROR" and q["answers"] and not any(e.fake(x) for x in q["answers"]):break
+            except (e.Blocked,OSError) as ex:last=str(ex) if isinstance(ex,e.Blocked) else type(ex).__name__
             time.sleep(1)
-        else:raise e.Blocked("原生 MosDNS 国内 DNS 健康检查失败："+str(port))
+        else:
+            state=e.run(["/etc/init.d/mosdns","status"],required=False)
+            raise e.Blocked("原生 MosDNS 国内 DNS 健康检查失败："+str(port)+"（"+last+"；服务 "+(state or "未知")+"）")
     if not legacy.query_ok(PROXY,"127.0.0.1","www.google.com",real=False):
         raise e.Blocked("Nikki 国外 DNS 转发未通过")
     name="tgeek-local-probe."+str(legacy.get("dhcp.@dnsmasq[0].domain") or "lan")
     if e.query(LOCAL,"127.0.0.1",name)!=e.query(MAIN,"127.0.0.1",name):
         raise e.Blocked("局域网名称转发未通过")
+
+def capture_failure(j):
+    """Preserve bounded native startup errors before rollback erases service state."""
+    try:
+        d=Path(j["backup"])
+        if d.parent!=BACKUPS or not d.is_dir() or d.is_symlink():return
+        logs=e.run(["logread","-e","mosdns"],seconds=5,required=False)
+        lines=[x for x in logs.splitlines() if re.search(r"failed to init plugin|main config loaded|working directory changed|FATAL|address already in use|failed to (?:load|listen|bind)",x,re.I)]
+        if lines:
+            write(d/"mosdns-failure.log","\n".join(lines[-60:])[-24000:]+"\n")
+            j["failure_log"]=str(d/"mosdns-failure.log")
+    except (OSError,ValueError,e.Blocked):
+        pass
 
 def backup(plan,updates,new):
     private(STATE);private(BACKUPS)
@@ -693,6 +783,7 @@ def backup(plan,updates,new):
     j={"state":"applying","backup":str(d),"created":int(time.time()),"deadline":int(time.time())+600,
        "manifest":manifest,"keys":{k:{"before":read_key(k),"desired":v,"list":l} for k,(v,l) in updates.items()},
        "new":new,"files_after":{},"plan":plan,"suffixes":legacy.local_suffixes(),"error":None,"rollback_errors":[]}
+    if GEO_KEY in j["keys"]:j["keys"][GEO_KEY]["before_list"]=plan["geo_export"]["before_list"]
     save(JOURNAL,j);save(d/"journal.initial.json",j);return j
 
 def journal(j):
@@ -733,7 +824,7 @@ def restore(j,partial=False):
         except (e.Blocked,OSError,ValueError) as ex:errors.append(label+": "+(str(ex) if isinstance(ex,e.Blocked) else type(ex).__name__))
     # Restore precise fields; no full Nikki/dhcp overwrite during rollback.
     def revert_fields():
-        for k,row in j["keys"].items():set_value(k,row["before"],row["list"])
+        for k,row in j["keys"].items():set_value(k,row["before"],row.get("before_list",row["list"]))
         for sec in j["new"]:legacy.uci_del(sec)
         for c in ("dhcp","mosdns","nikki"):e.run(["uci","commit",c])
     attempt("恢复原生 DNS 参数",revert_fields)
@@ -764,11 +855,13 @@ def apply():
         save(PLAN,fresh);raise e.Blocked("预检有阻断项或环境变化，请重新确认")
     opts=settings();runtime=legacy.rt()
     original=e.load(e.NATIVE)
-    updates,new=prepare_uci(runtime,opts)
+    updates,new=prepare_uci(runtime,opts,fresh["geo_export"])
     j=backup(fresh,updates,new)
     try:
         private(STATE);write_rules(opts)
         cfg=build_config(original,opts,STATE/"rules",apple=legacy.get("mosdns.config.apple_optimization")=="1",adblock=legacy.get("mosdns.config.adblock")=="1")
+        # Repeat source verification immediately before modification; no missing rule is silently skipped.
+        if native_rule_files(cfg)!=fresh["geo_export"]["files"]:raise e.Blocked("原版规则依赖发生变化，请重新预检")
         # Keep original config for regeneration and native rule source references.
         save(STATE/"native-base.json",original)
         write(CUSTOM,json.dumps(cfg,ensure_ascii=False,indent=2)+"\n")
@@ -784,6 +877,8 @@ def apply():
         legacy.svc("dnsmasq","restart")
         # Native MosDNS init/procd is retained. No independent core is spawned.
         legacy.svc("mosdns","restart")
+        # Native v2dat_dump removes GeoSite files each restart. Check they were regenerated.
+        if native_rule_files(cfg)!=fresh["geo_export"]["files"]:raise e.Blocked("原版规则重新生成未通过")
         legacy.svc("nikki","restart")
         last_error="Nikki 生效 DNS 或 ACL 未通过核验"
         for _ in range(15):
@@ -805,7 +900,7 @@ def apply():
         j["state"]="trial";j["deadline"]=int(time.time())+300;journal(j)
         sync_sets(acl)
     except (Exception,KeyboardInterrupt) as ex:
-        j["error"]=str(ex) if isinstance(ex,e.Blocked) else type(ex).__name__;journal(j)
+        j["error"]=str(ex) if isinstance(ex,e.Blocked) else type(ex).__name__;capture_failure(j);journal(j)
         # Exception before full post-state can only restore our original managed fields.
         restore(j,partial=True)
         raise e.Blocked("联合配置未通过，已恢复原版服务："+(str(ex) if isinstance(ex,e.Blocked) else type(ex).__name__))
@@ -865,7 +960,7 @@ def restart_rules(j):
     if not active(j):return
     if j["state"]!="committed":raise e.Blocked("试运行中不修改规则，请先确认")
     pause()
-    legacy.svc("mosdns","restart");health()
+    legacy.svc("mosdns","restart");native_rule_files(e.load(CUSTOM));health()
 
 def update_ads():
     private(STATE);opts=settings();d=rule_dir();p=d/"ads.txt"
@@ -946,7 +1041,7 @@ def status():
     except (e.Blocked,OSError):native=True
     result={"version":e.VERSION,"state":state,"active":state in ("trial","committed"),
             "old_production_active":native,"group":opts["group"],"settings":opts,"backup":j.get("backup"),
-            "error":j.get("error") if state!="rolled_back" else None,"rollback_errors":j.get("rollback_errors",[]),"last_failure":j.get("last_failure"),
+            "error":j.get("error") if state!="rolled_back" else None,"rollback_errors":j.get("rollback_errors",[]),"last_failure":j.get("last_failure"),"failure_log":j.get("failure_log"),
             "trial_until":j.get("deadline") if state=="trial" else None,"sync":sync,"ad_update":read(UPDATE,{}),
             "native_mosdns":e.run(["/etc/init.d/mosdns","status"],required=False)}
     # Avoid stale success after a monitor failure/window.
