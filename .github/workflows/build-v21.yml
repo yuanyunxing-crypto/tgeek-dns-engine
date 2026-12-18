@@ -69,6 +69,8 @@ jobs:
             sleep 3
             if nft list set inet fw4 tdge22_v4 | grep -q 00:e0:4c:68:00:d4; then exit 1; fi
           ' sh "$RUNNER_TEMP/tdge22.nft"
+      - name: Reproduce V2.2 r2 real nft residue cleanup
+        run: sudo unshare --net python3 tests/smoke_fw_cleanup.py --isolated-netns
   packages:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
