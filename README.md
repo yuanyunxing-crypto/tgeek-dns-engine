@@ -34,6 +34,13 @@
 - 应用前验证生产 53 的国内/国外 DNS，创建 **/root/tgeek-dns-migration/** 私有系统配置和精确文件备份，记录事务。应用后检查国内外 DNS、其他 Nikki 规则/组/节点/DNS、受保护网络配置；失败恢复本次修改的文件。迁移成功后如任何相关配置变化，安全回退会停止避免覆盖后来修改。断电/SIGKILL 等无法保证自动恢复，保留事务日志并需现场核查。
 - 不删除个人规则，三个旧独立规则文件保存到事务备份；保留 TGEEK UI、Nikki 设备分流，以及非本项目的防火墙、DHCP、VLAN、MWAN3、OAF。迁移涉及 DNS/代理短暂重启，使用局域网 IP/现场控制台，执行过程中不要修改路由器配置。
 
+## 在线安装 / 升级
+
+新增 [V2.1 Preview 2.1 在线安装文档](TGEEK-DNS-Engine-2.1.0-r3-Install.md)，与 TGEEK UI 一致，直接从 GitHub raw 分支下载同一批 CI 包，不通过 Release 附件跳转。自动识别 OpenWrt 24.10 / 25.12，固定摘要校验，配置备份，仅安装不自动迁移。
+
+- [APK 下载目录](release/v2.1.0-preview.2.1/apk/)
+- [IPK 下载目录](release/v2.1.0-preview.2.1/ipk/)
+
 ## 安装与验证
 
 仅下载对应 GitHub 预发行版及 SHA256SUMS，校验后安装。包未签名，仅对本次使用 allow-untrusted，不关闭系统签名校验。此包新增 LuCI 依赖 python3、bind-dig、luci-base、rpcd；需要已运行的原版/已知补丁 MosDNS v5 与 Nikki。
