@@ -13,8 +13,8 @@ find "$t/root" -type d -exec chmod 755 {} +
 find "$t/root" -type f -exec chmod 644 {} +
 chmod 755 "$t/root/usr/bin/tgeek-dns" "$t/root/usr/libexec/tgeek-dns-v21/"*.py "$t/root/usr/libexec/rpcd/tgeek-dns" "$t/root/etc/init.d/tgeek-dns-engine"
 chown -R 0:0 "$t/root"
-pkg="$out/tgeek-dns-engine-2.1.0-r4-unsigned.apk"
-"$apk_tool" mkpkg --info 'name:tgeek-dns-engine' --info 'version:2.1.0-r4'  --info 'arch:noarch' --info 'description:TGEEK DNS Engine V2.1 isolation preview'  --info 'maintainer:TGEEK' --info 'depends:python3 bind-dig luci-base rpcd'  --files "$t/root" --output "$pkg"
+pkg="$out/tgeek-dns-engine-2.1.0-r5-unsigned.apk"
+"$apk_tool" mkpkg --info 'name:tgeek-dns-engine' --info 'version:2.1.0-r5'  --info 'arch:noarch' --info 'description:TGEEK DNS Engine V2.1 isolation preview'  --info 'maintainer:TGEEK' --info 'depends:python3 bind-dig luci-base rpcd'  --files "$t/root" --output "$pkg"
 chmod 644 "$pkg"
 "$apk_tool" --allow-untrusted verify "$pkg"
 "$apk_tool" adbdump "$pkg" > "$out/APK-METADATA.txt"

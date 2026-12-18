@@ -1,5 +1,5 @@
 #!/bin/sh
-# TGEEK DNS Engine Preview 3 / r4 - raw distribution, same verified Release bytes.
+# TGEEK DNS Engine Preview 3.1 / r5 - raw distribution, same verified Release bytes.
 (
 set -eu
 umask 077
@@ -9,11 +9,11 @@ umask 077
 case "$DISTRIB_RELEASE" in
  24.10.*)
   PM=opkg; FORMAT=ipk
-  PKG=tgeek-dns-engine_2.1.0-r4_all.ipk
+  PKG=tgeek-dns-engine_2.1.0-r5_all.ipk
   EXPECTED=@IPK_SHA@;;
  25.12.*)
   PM=apk; FORMAT=apk
-  PKG=tgeek-dns-engine-2.1.0-r4-unsigned.apk
+  PKG=tgeek-dns-engine-2.1.0-r5-unsigned.apk
   EXPECTED=@APK_SHA@;;
  *) echo "不支持的系统版本：$DISTRIB_RELEASE"; exit 1;;
 esac
@@ -27,8 +27,8 @@ if [ -f /root/tgeek-dns-production/latest.json ]; then
   *) echo "先停止生产接管并确认原 DNS 恢复"; exit 1;;
  esac
 fi
-BASE="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.1.0-preview.3/release/v2.1.0-preview.3/$FORMAT"
-WORK="$(mktemp -d /tmp/tgeek-dns-r4.XXXXXX)"
+BASE="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.1.0-preview.3.1/release/v2.1.0-preview.3.1/$FORMAT"
+WORK="$(mktemp -d /tmp/tgeek-dns-r5.XXXXXX)"
 cd "$WORK"
 fetch() {
  if command -v curl >/dev/null 2>&1; then
@@ -45,7 +45,7 @@ printf '%s  %s\n' "$EXPECTED" "$PKG" > EXPECTED-SHA256SUMS
 cmp -s SHA256SUMS EXPECTED-SHA256SUMS || { echo "发布摘要不匹配，停止安装"; exit 1; }
 sha256sum -c EXPECTED-SHA256SUMS
 
-BACKUP="$(mktemp -d /root/tgeek-dns-r4-install.XXXXXX)"
+BACKUP="$(mktemp -d /root/tgeek-dns-r5-install.XXXXXX)"
 sysupgrade -b "$BACKUP/system-config.tar.gz"
 test -s "$BACKUP/system-config.tar.gz"
 echo "配置备份：$BACKUP"

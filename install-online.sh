@@ -1,5 +1,5 @@
 #!/bin/sh
-# TGEEK DNS Engine Preview 3 / r4 - raw distribution, same verified Release bytes.
+# TGEEK DNS Engine Preview 3.1 / r5 - raw distribution, same verified Release bytes.
 (
 set -eu
 umask 077
@@ -9,12 +9,12 @@ umask 077
 case "$DISTRIB_RELEASE" in
  24.10.*)
   PM=opkg; FORMAT=ipk
-  PKG=tgeek-dns-engine_2.1.0-r4_all.ipk
-  EXPECTED=0d802a82b3637b7ccf85500737a6af3b6d71273b71f3dd85cbfda6e910979220;;
+  PKG=tgeek-dns-engine_2.1.0-r5_all.ipk
+  EXPECTED=6009b3d87aaff72e8ad2f1cbac0d46335a5cd791bf2d6d9983e56b607f43dfc5;;
  25.12.*)
   PM=apk; FORMAT=apk
-  PKG=tgeek-dns-engine-2.1.0-r4-unsigned.apk
-  EXPECTED=17e3a94d877540f0c6904ca663b4c667a1abe16bc1b382bd54cb2a81831ea0de;;
+  PKG=tgeek-dns-engine-2.1.0-r5-unsigned.apk
+  EXPECTED=9e04ad6c76f4f52c2d6fb7ae2f03dfa388cf9382976815054d513bc726008306;;
  *) echo "不支持的系统版本：$DISTRIB_RELEASE"; exit 1;;
 esac
 command -v "$PM" >/dev/null
@@ -27,8 +27,8 @@ if [ -f /root/tgeek-dns-production/latest.json ]; then
   *) echo "先停止生产接管并确认原 DNS 恢复"; exit 1;;
  esac
 fi
-BASE="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.1.0-preview.3/release/v2.1.0-preview.3/$FORMAT"
-WORK="$(mktemp -d /tmp/tgeek-dns-r4.XXXXXX)"
+BASE="https://raw.githubusercontent.com/yuanyunxing-crypto/tgeek-dns-engine/release/v2.1.0-preview.3.1/release/v2.1.0-preview.3.1/$FORMAT"
+WORK="$(mktemp -d /tmp/tgeek-dns-r5.XXXXXX)"
 cd "$WORK"
 fetch() {
  if command -v curl >/dev/null 2>&1; then
@@ -45,7 +45,7 @@ printf '%s  %s\n' "$EXPECTED" "$PKG" > EXPECTED-SHA256SUMS
 cmp -s SHA256SUMS EXPECTED-SHA256SUMS || { echo "发布摘要不匹配，停止安装"; exit 1; }
 sha256sum -c EXPECTED-SHA256SUMS
 
-BACKUP="$(mktemp -d /root/tgeek-dns-r4-install.XXXXXX)"
+BACKUP="$(mktemp -d /root/tgeek-dns-r5-install.XXXXXX)"
 sysupgrade -b "$BACKUP/system-config.tar.gz"
 test -s "$BACKUP/system-config.tar.gz"
 echo "配置备份：$BACKUP"

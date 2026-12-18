@@ -1,3 +1,5 @@
+import io
+import json
 import pathlib
 import sys
 import tempfile
@@ -35,6 +37,59 @@ class ProductionTest(unittest.TestCase):
     def test_loadbalance_rejects_direct(self):
         rec={"g":{"type":"LoadBalance","all":["x","DIRECT"]},"DIRECT":{"type":"Direct"},"x":{"type":"Vless"}}
         self.assertFalse(p.proxy_leaf_ok(rec,"g"))
+    def provider_fixture(self):
+        g="🚀 默认代理"; f="🔯 香港故转"; u="🇭🇰 香港多宝"; n="🇭🇰香港05-hkt-流媒体"
+        records={g:{"type":"Selector","now":f,"all":[f]},f:{"type":"Fallback","now":u,"all":[u]},
+                 u:{"type":"URLTest","now":n,"all":[n]}}
+        payload={"providers":{"subscription":{"proxies":[{"name":n,"type":"Shadowsocks"}]},
+                              "empty":{"proxies":None}}}
+        return g,n,records,payload
+    def test_company_nested_provider_selection(self):
+        g,n,records,payload=self.provider_fixture()
+        self.assertFalse(p.proxy_leaf_ok(records,g))
+        report=p.proxy_report(records,g,p.provider_index(payload))
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["chain"][-1],{"name":n,"type":"Shadowsocks","source":"provider"})
+    def test_provider_duplicates_safe_only_for_equivalent_proxy_types(self):
+        g,n,records,payload=self.provider_fixture()
+        payload["providers"]["copy"]={"proxies":[{"name":n,"type":"Shadowsocks"}]}
+        self.assertTrue(p.proxy_report(records,g,p.provider_index(payload))["ok"])
+        payload["providers"]["copy"]["proxies"][0]["type"]="Direct"
+        self.assertEqual(p.proxy_report(records,g,p.provider_index(payload))["reason"],"ambiguous")
+        records[n]={"type":"Shadowsocks"}
+        self.assertFalse(p.proxy_report(records,g,p.provider_index(payload))["ok"])
+    def test_provider_direct_unknown_missing_blocked(self):
+        g,n,records,payload=self.provider_fixture()
+        for typ,reason in (("Direct","non_proxy"),("Reject","non_proxy"),("SomethingNew","unknown_type")):
+            payload["providers"]["subscription"]["proxies"][0]["type"]=typ
+            self.assertEqual(p.proxy_report(records,g,p.provider_index(payload))["reason"],reason)
+        self.assertEqual(p.proxy_report(records,g,{})["reason"],"missing")
+    def test_provider_loadbalance_all_candidates_verified(self):
+        records={"g":{"type":"LoadBalance","all":["node","DIRECT"]}}
+        nodes={"node":[{"name":"node","type":"Vless"}],"DIRECT":[{"name":"DIRECT","type":"Direct"}]}
+        self.assertFalse(p.proxy_report(records,"g",nodes)["ok"])
+        records["g"]["all"]=["node"]
+        self.assertTrue(p.proxy_report(records,"g",nodes)["ok"])
+    def test_provider_api_and_bearer(self):
+        g,n,records,payload=self.provider_fixture()
+        with patch.object(p,"local_controller",return_value="http://[::1]:9090"),patch.object(p.urllib.request,"build_opener") as make:
+            op=make.return_value
+            requests=[]
+            def get(req,timeout):
+                requests.append((req.full_url,req.headers))
+                obj={"proxies":records} if req.full_url.endswith("/proxies") and "/providers/" not in req.full_url else payload
+                return io.BytesIO(json.dumps(obj).encode())
+            op.open.side_effect=get
+            report=p.group_report({"secret":"test-only"},g)
+            self.assertTrue(report["ok"])
+            self.assertEqual([a for a,b in requests],["http://[::1]:9090/proxies","http://[::1]:9090/providers/proxies"])
+            self.assertTrue(all(h["Authorization"]=="Bearer test-only" for a,h in requests))
+            self.assertNotIn("test-only",json.dumps(report))
+            op.open.side_effect=[io.BytesIO(json.dumps({"proxies":records}).encode()),OSError("unavailable")]
+            self.assertEqual(p.group_report({},g)["reason"],"providers_error")
+    def test_malformed_provider_refused(self):
+        for malformed in ({},{ "providers":{"p":{"proxies":{}}}},{ "providers":{"p":{"proxies":[{"type":"Direct"}]}}}):
+            with self.assertRaises(ValueError):p.provider_index(malformed)
     def test_group_names_and_foreign_endpoints(self):
         self.assertEqual(p.foreign_servers("🚀 默认代理"),["https://1.1.1.1/dns-query#🚀 默认代理","https://8.8.8.8/dns-query#🚀 默认代理"])
         for n in ("","a#DIRECT","x\ny","a&skip-cert-verify=true"):
