@@ -56,6 +56,9 @@ MOS_FIELDS={"configfile":str(CUSTOM),"listen_port":"53","redirect":"0","local_dn
 OWNED_PATHS=(CUSTOM,INCLUDE)
 SET4="tdge22_v4"
 SET6="tdge22_v6"
+FW_CHAINS=("tdge22_dns_classify","tdge22_dns_input")
+FW_SETS=(SET4,SET6)
+FW_NAMES=FW_CHAINS+FW_SETS
 FW_TEXT='''# TGEEK DNS Engine V2.2: only DNS classification; no packet proxy marks.
 set tdge22_v4 {
     type ifname . ether_addr
@@ -379,6 +382,48 @@ def nft_batch(text):
     except (OSError,subprocess.TimeoutExpired):raise e.Blocked("nft 分类更新失败")
     if p.returncode:raise e.Blocked("nft 分类更新失败")
 
+def fw_objects():
+    """Fail closed when nft cannot be read; do not confuse missing objects with command failure."""
+    data=json.loads(e.run(["nft","-j","list","table","inet","fw4"],seconds=10))
+    rows=data.get("nftables") if isinstance(data,dict) else None
+    if not isinstance(rows,list) or not any(x.get("table",{}).get("name")=="fw4" and x.get("table",{}).get("family")=="inet" for x in rows):
+        raise e.Blocked("无法确认 inet fw4")
+    return [name for kind,names in (("chain",FW_CHAINS),("set",FW_SETS)) for name in names
+            if any(x.get(kind,{}).get("name")==name for x in rows)]
+
+def cleanup_fw_residue(j):
+    """Rollback only: remove exact empty chains left by fw4 reload, never flush third-party rules."""
+    names=fw_objects()
+    if not names:return
+    if INCLUDE.exists() or j.get("manifest",{}).get(str(INCLUDE),"missing") is not None:
+        raise e.Blocked("联合 DNS 持久化文件或原始归属不明")
+    text=e.run(["fw4","print"],seconds=30)
+    if not text or any(re.search(r"\b"+name+r"\b",text) for name in FW_NAMES):
+        raise e.Blocked("仍有持久化联合 DNS 规则，拒绝清理")
+    # A nonempty chain is never automatically flushed, even with a reserved name.
+    for name in FW_CHAINS:
+        if name not in names:continue
+        data=json.loads(e.run(["nft","-j","list","chain","inet","fw4",name]))
+        rows=data.get("nftables") if isinstance(data,dict) else None
+        if not isinstance(rows,list) or not any(x.get("chain",{}).get("name")==name for x in rows) or any("rule" in x for x in rows):
+            raise e.Blocked("联合 DNS 残留链非空或无法核验："+name)
+    for name in FW_SETS:
+        if name not in names:continue
+        data=json.loads(e.run(["nft","-j","list","set","inet","fw4",name]))
+        rows=data.get("nftables") if isinstance(data,dict) else None
+        if not isinstance(rows,list):raise e.Blocked("残留集合无法读取")
+        sets=[x["set"] for x in rows if "set" in x and x["set"].get("name")==name]
+        if len(sets)!=1 or sets[0].get("type") not in (["ifname","ether_addr"],"ifname . ether_addr") or "timeout" not in sets[0].get("flags",[]):
+            raise e.Blocked("联合 DNS 残留集合结构异常："+name)
+    batch="".join(f"delete {kind} inet fw4 {name}\n" for kind,objects in (("chain",FW_CHAINS),("set",FW_SETS)) for name in objects if name in names)
+    # nft validates the entire transaction first; references from any other rule block deletion.
+    try:
+        chk=subprocess.run(["nft","-c","-f","-"],input=batch,text=True,capture_output=True,timeout=8)
+    except (OSError,subprocess.TimeoutExpired):raise e.Blocked("残留规则校验失败")
+    if chk.returncode:raise e.Blocked("残留规则被引用或校验失败")
+    nft_batch(batch)
+    if fw_objects():raise e.Blocked("联合 DNS 防火墙残留未清理干净")
+
 def sync_sets(data=None):
     # Update both sets atomically. Kernel expires every member if the coordinator stops.
     lines=[f"flush set inet fw4 {s}" for s in (SET4,SET6)]
@@ -417,7 +462,7 @@ def preflight():
         if legacy.get("nikki.config.core_only")!="0" or legacy.get("nikki.mixin.mixin_file_content")!="0":b.append("仅支持 Nikki 原生 UCI 混入")
         if legacy.get("nikki.proxy.router_proxy")=="1" and legacy.get("nikki.proxy.bypass_china_mainland_ip")!="1":
             b.append("路由器代理启用时要求大陆 IP 绕过")
-        if e.run(["nft","list","chain","inet","fw4","tdge22_dns_classify"],required=False):b.append("已有联合 DNS 分类链，先恢复")
+        if fw_objects():b.append("已有联合 DNS 分类链或集合，先恢复或清理残留")
         fw=e.run(["nft","list","table","inet","fw4"],required=False)
         if not fw:b.append("无法读取 OpenWrt fw4 规则")
         elif any(re.search(r"\bdport\s+(?:53|5533)\b",line) and re.search(r"\b(?:redirect|dnat)\b",line) for line in fw.splitlines()):
@@ -623,12 +668,15 @@ def restore(j,partial=False):
     attempt("恢复原版 MosDNS",lambda:legacy.svc("mosdns","restart"))
     attempt("恢复 Nikki",lambda:legacy.svc("nikki","restart"))
     attempt("恢复防火墙",fw_reload)
+    attempt("核验并清理联合 DNS 防火墙残留",lambda:cleanup_fw_residue(j))
     # Validate local DNS, not foreign availability on bypass-only networks.
     def basic():
         if not legacy.query_ok(53,"127.0.0.1","www.baidu.com"):raise e.Blocked("原版 53 DNS 未通过")
     attempt("恢复验收",basic)
     j["rollback_errors"]=errors;j["state"]="rollback_failed" if errors else "rolled_back"
-    if not errors:j["error"]=None
+    if not errors:
+        if j.get("error"):j["last_failure"]=j["error"]
+        j["error"]=None
     journal(j)
     if not errors:
         attempt("停用协调器开机启动",lambda:legacy.svc(legacy.SERVICE,"disable"))
@@ -818,7 +866,7 @@ def status():
     except (e.Blocked,OSError):native=True
     result={"version":e.VERSION,"state":state,"active":state in ("trial","committed"),
             "old_production_active":native,"group":opts["group"],"settings":opts,"backup":j.get("backup"),
-            "error":j.get("error") if state!="rolled_back" else None,"rollback_errors":j.get("rollback_errors",[]),
+            "error":j.get("error") if state!="rolled_back" else None,"rollback_errors":j.get("rollback_errors",[]),"last_failure":j.get("last_failure"),
             "trial_until":j.get("deadline") if state=="trial" else None,"sync":sync,"ad_update":read(UPDATE,{}),
             "native_mosdns":e.run(["/etc/init.d/mosdns","status"],required=False)}
     # Avoid stale success after a monitor failure/window.
@@ -874,6 +922,13 @@ def monitor():
 def main(action,payload=None):
     if action=="status":return status()
     if action=="monitor":monitor();return {}
+    if action=="diagnose":
+        # Do not hold the mutation lock during probes: otherwise live MAC sets
+        # could expire during a slow DNS query and bypass the proxy DNS path.
+        if os.geteuid()!=0:raise e.Blocked("请使用 root 执行检测")
+        private(e.BASE)
+        import diagnostic
+        result=diagnostic.inspect();save(e.BASE/"native-diagnostic.json",result);return result
     if action=="boot-recover":
         with e.locked():
             j=read(JOURNAL,{})
