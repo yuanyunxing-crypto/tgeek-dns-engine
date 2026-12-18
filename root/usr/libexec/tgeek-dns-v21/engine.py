@@ -506,7 +506,9 @@ def main():
                     return 0 if verify(stage, meta) else 1
         return 0
     except (Blocked, OSError, ValueError, KeyError) as e:
-        print("STOP:", str(e), file=sys.stderr)
+        if args.command.startswith("integration-"):
+            print(json.dumps({"error":str(e) if isinstance(e,Blocked) else "联合配置系统或数据错误；请现场检查"},ensure_ascii=False,indent=2))
+        else:print("STOP:", str(e), file=sys.stderr)
         return 1
 
 if __name__ == "__main__":

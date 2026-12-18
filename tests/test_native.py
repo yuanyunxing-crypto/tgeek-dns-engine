@@ -156,6 +156,13 @@ class NativeTest(unittest.TestCase):
             with patch.object(n,"private"),patch.object(n,"STATE",d),patch.object(n,"rule_dir",return_value=d),patch.object(n,"UPDATE",d/"update.json"),patch.object(n,"JOURNAL",d/"journal.json"),patch.object(n,"settings",return_value=n.settings({})),patch.object(n,"refresh_ads",side_effect=e.Blocked("download failed")):
                 with self.assertRaises(e.Blocked):n.update_ads()
             self.assertEqual(p.read_text(),"domain:old.example\n")
+    def test_rpc_exposes_current_plan_version_and_tun_summary(self):
+        plan={"version":e.VERSION,"plan_id":"test","tun_dns_plan":{"overwrite":True,"message":"explicit empty list"},"hashes":{"secret":"not exposed"},"blockers":[]}
+        with patch.object(rpc,"ensure_base"),patch.object(rpc,"job_state",return_value={}),patch.object(rpc.native,"status",return_value={}),patch.object(rpc,"get",side_effect=lambda p,*a:plan if p.name=="native-plan.json" else None):
+            status=rpc.status()
+        self.assertEqual(status["version"],status["integration_plan"]["version"])
+        self.assertEqual(status["integration_plan"]["tun_dns_plan"],plan["tun_dns_plan"])
+        self.assertNotIn("hashes",status["integration_plan"])
     def test_native_rpc_mutations_require_confirmation(self):
         for action in ("native-apply","native-stop","native-confirm","native-update","native-settings","native-ads-rollback"):
             self.assertFalse(rpc.start({"action":action,"confirm":False})["ok"])
