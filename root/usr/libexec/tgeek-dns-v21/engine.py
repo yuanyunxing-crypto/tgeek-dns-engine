@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TGEEK DNS Engine 2.1.0-r3 — isolated preview, no production writes."""
+"""TGEEK DNS Engine 2.1.0-r4 — isolated preview, no production writes."""
 import argparse
 import contextlib
 import fcntl
@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "2.1.0-r3"
+VERSION = "2.1.0-r4"
 BASE = Path("/tmp/tgeek-dns-v21")
 NATIVE = Path("/var/etc/mosdns.json")
 NIKKI = Path("/etc/nikki/run/config.yaml")
@@ -422,13 +422,24 @@ def verify(stage, meta):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("version","check","prepare","test","status","plan","enable","migrate"))
+    p.add_argument("command", choices=("version","check","prepare","test","status","plan","enable","migrate","production-check","production-start","production-confirm","production-stop","production-status","production-group"))
     m = p.add_mutually_exclusive_group()
     m.add_argument("--dry-run", dest="migration", action="store_const", const="dry-run")
     m.add_argument("--apply", dest="migration", action="store_const", const="apply")
     m.add_argument("--rollback", dest="migration", action="store_const", const="rollback")
+    p.add_argument("--group", default=None)
     args = p.parse_args()
     try:
+        if args.command.startswith("production-"):
+            import production
+            if args.migration:raise Blocked("migration options are not production options")
+            result=production.main(args.command.removeprefix("production-"),args.group)
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+            return int(bool(result.get("blockers")))
+        if args.group is not None:raise Blocked("--group requires production-group")
+        if args.command in ("migrate","prepare","test"):
+            import production
+            if production.active(production.latest()[1]):raise Blocked("停止生产接管后再执行隔离测试或旧补丁迁移")
         if args.command == "migrate":
             if not args.migration: raise Blocked("use migrate --dry-run, --apply, or --rollback")
             import migration
@@ -454,9 +465,10 @@ def main():
                 print((BASE/"test-result.json").read_text())
             else:
                 print("No preview test result yet.")
-            print("PRODUCTION ACTIVE: NO")
+            import production
+            print(json.dumps(production.status(),ensure_ascii=False,indent=2))
         elif args.command == "enable":
-            raise Blocked("production activation intentionally unavailable until hardware acceptance")
+            raise Blocked("Use production-check then production-start; explicit trial confirmation required")
         else:
             with locked():
                 if args.command == "test":

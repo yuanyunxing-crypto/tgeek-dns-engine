@@ -16,6 +16,9 @@ P = pathlib.Path(__file__).parents[1] / "root/usr/libexec/tgeek-dns-v21/engine.p
 spec = importlib.util.spec_from_file_location("engine", P)
 e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e)
+sys.modules["engine"]=e
+sys.path.insert(0,str(P.parent))
+import production as prod
 
 def answer(q, address):
     if len(q) < 12:
@@ -125,6 +128,25 @@ def main():
                 assert e.query(port,"127.0.0.1","x.home.arpa")["status"]=="REFUSED"
                 assert e.query(port,"127.0.0.1","1.0.0.127.in-addr.arpa","PTR")["status"]=="REFUSED"
         assert not e.probe_ports(), "preview sockets not released"
+    with tempfile.TemporaryDirectory() as td, dns_server(socketserver.ThreadingUDPServer, UDP, "192.0.2.10") as cnserver, dns_server(socketserver.ThreadingTCPServer, TCP, "192.0.2.20") as local:
+        stage=pathlib.Path(td)
+        private=stage/"private.txt";private.write_text("domain:lan\ndomain:in-addr.arpa\nregexp:^[^.]+\\.?$\n")
+        cfg=prod.build_config(private,main=e.MAIN,direct=e.DIRECT,localport=local.server_address[1])
+        # Exact production config initializes with a local-only fixture and no external queries.
+        with mosdns(sys.argv[1],cfg,stage):
+            assert e.query(e.MAIN,"127.0.0.1","host.lan")["answers"]==["192.0.2.20"]
+        for plugin in cfg["plugins"]:
+            if plugin["tag"]=="tg_cn_upstream":
+                plugin["args"]={"concurrent":1,"upstreams":[{"addr":f"udp://127.0.0.1:{cnserver.server_address[1]}"}]}
+        with mosdns(sys.argv[1],cfg,stage):
+            assert e.query(e.MAIN,"127.0.0.1","www.google.com")["answers"]==["192.0.2.10"], "bypass must receive real-IP"
+            n=cnserver.count;h=e.cache_hits()
+            assert e.query(e.DIRECT,"127.0.0.1","www.google.com",tcp=True)["answers"]==["192.0.2.10"]
+            assert cnserver.count==n and e.cache_hits()>h
+            assert e.query(e.MAIN,"127.0.0.1","host.lan")["answers"]==["192.0.2.20"]
+            assert e.query(e.DIRECT,"127.0.0.1","single")["answers"]==["192.0.2.20"]
+            assert e.query(e.MAIN,"::1","www.baidu.com")["answers"]==["192.0.2.10"]
+    print("PASS: production config bypass real-IP, shared direct cache, IPv6 and local forwarding")
     print("PASS: MosDNS v5.3.4 exact config startup, loopback UDP/TCP/IPv6, shared cache, terminal direct, foreign delegation and private refusal")
 
 if __name__=="__main__":

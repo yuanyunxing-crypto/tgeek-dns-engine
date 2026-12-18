@@ -11,12 +11,14 @@ import sys
 import time
 
 import engine as e
+import production as prod
 
 BASE=e.BASE
 JOB=BASE/"luci-job.json"
-METHODS={"status":{}, "start":{"action":"", "confirm":True}}
+METHODS={"status":{}, "start":{"action":"", "confirm":True, "group":""}}
 COMMANDS={"scan":["migrate","--dry-run"],"apply":["migrate","--apply"],
-          "rollback":["migrate","--rollback"],"test":["test"],"check":["check"]}
+          "rollback":["migrate","--rollback"],"test":["test"],"check":["check"], "prod-check":["production-check"],"prod-start":["production-start"],
+          "prod-confirm":["production-confirm"],"prod-stop":["production-stop"],"prod-group":["production-group"]}
 
 def emit(data):
     print(json.dumps(data,ensure_ascii=False,separators=(",",":")))
@@ -66,17 +68,24 @@ def status():
     r=get(BASE/"migration-result.json")
     t=get(BASE/"test-result.json")
     c=get(BASE/"luci-check.json")
-    return {"version":e.VERSION,"mode":"preview-only","production_active":False,"job":j,
+    production=prod.status()
+    pp=get(BASE/"production-plan.json")
+    if isinstance(pp,dict):
+        pp={k:pp.get(k) for k in ("group","groups","blockers","warnings","actions","acl","ipv6_hijack","plan_id")}
+    return {"version":e.VERSION,"mode":"dual-path" if production["active"] else "preview-only","production_active":production["active"],"production":production,"production_plan":pp,"production_result":get(BASE/"production-result.json"),"job":j,
             "plan":p,"migration":r,"test":t,"check":c}
 
 def start(arg):
     action=arg.get("action")
     if action not in COMMANDS:return {"ok":False,"message":"未知操作"}
-    if action in ("apply","rollback") and arg.get("confirm") is not True:
+    if action in ("apply","rollback","prod-start","prod-confirm","prod-stop","prod-group") and arg.get("confirm") is not True:
         return {"ok":False,"message":"需明确确认操作"}
+    group=arg.get("group")
+    if action=="prod-group" and not prod.group_valid(group):return {"ok":False,"message":"代理组名称无效"}
     with launch_lock():
         if job_state().get("state")=="running":return {"ok":False,"message":"已有后台任务运行"}
         job={"id":secrets.token_hex(12),"action":action,"state":"running","started":int(time.time())}
+        if action=="prod-group":job["group"]=group
         # Lock parent holds until PID recorded; worker first acquires same lock.
         e.atomic_json(JOB,job)
         cmd=["/usr/bin/python3",str(Path(__file__).resolve()),"worker",job["id"],action]
@@ -94,7 +103,16 @@ def worker(job_id,action):
     # No arbitrary inputs, no shell. CLI has its own shared operation lock.
     # Do not impose a timeout on migration: killing the transaction mid-rollback is unsafe.
     try:
-        p=subprocess.run(["/usr/bin/tgeek-dns"]+COMMANDS[action],capture_output=True,text=True)
+        cmd=["/usr/bin/tgeek-dns"]+COMMANDS[action]
+        if action=="prod-group":cmd+=["--group",j["group"]]
+        p=subprocess.run(cmd,capture_output=True,text=True)
+        if action.startswith("prod-") and p.returncode:
+            # CLI errors are controlled messages, not raw UCI or YAML output.
+            # Report only whether the user should rerun preflight or check transaction state.
+            e.atomic_json(BASE/"production-result.json",{"ok":False,"action":action,
+                          "message":"操作未通过，请查看预检/事务状态，或从 SSH 执行对应命令。"})
+        elif action.startswith("prod-"):
+            e.atomic_json(BASE/"production-result.json",{"ok":True,"action":action})
         if action=="check":
             try:
                 v=json.loads(p.stdout);e.atomic_json(BASE/"luci-check.json",v)
