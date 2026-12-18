@@ -1,0 +1,8 @@
+{
+  "admin/services/tgeek-dns": {
+    "title": "TGEEK DNS Engine",
+    "order": 95,
+    "action": { "type": "view", "path": "tgeek-dns/overview" },
+    "depends": { "acl": ["luci-app-tgeek-dns-engine"] }
+  }
+}

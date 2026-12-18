@@ -60,4 +60,4 @@ APK 未签名，仅对本次安装使用 `--allow-untrusted`，不关闭全局�
 - [V2.1 Preview 2.1 · 2.1.0-r3](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases/tag/v2.1.0-preview.2.1) — 旧补丁迁移和隔离测试。
 - [历史 Releases](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/releases) — 旧包仅作历史参考。
 
-注意：默认 main 分支保留早期 2.0.0-r2 源码分片与历史构建工作流；当前版本实际源码、构建工作流与安装文件均在上方明确链接的 release/v2.1.0-preview.3 分支。不要用旧版 main 工作流构建当前版本。
+主分支已同步 Preview 3 完整源码、构建脚本及已校验的在线安装文件。发布工作流以对应版本的 release 分支为准；早期 2.0.0-r2 源码分片和历史工作流保留于 [archive/v2.0.0-r2-main](https://github.com/yuanyunxing-crypto/tgeek-dns-engine/tree/archive/v2.0.0-r2-main)，所有旧 Release 保留。
